@@ -15,13 +15,14 @@ import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
+import org.bukkit.util.StringUtil;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
-/** {@code /bazaar [reload|price|sellall|admin]}. */
+/** {@code /bazaar [<category>|reload|price|sellall|admin]}. */
 public final class BazaarCommand implements CommandExecutor, TabCompleter {
 
     private final RoyalBazaarPlugin plugin;
@@ -85,7 +86,13 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
             case "admin" -> admin(sender, args);
             default -> {
                 if (sender instanceof Player player) {
-                    gui.openDefault(player);
+                    // /bazaar <category id or alias>; anything else opens the default category
+                    CategoryConfig cat = market.categoryNamed(args[0]);
+                    if (cat != null) {
+                        gui.openCategory(player, cat.id(), 1);
+                    } else {
+                        gui.openDefault(player);
+                    }
                 }
             }
         }
@@ -231,6 +238,14 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
             }
             if ("sellall".startsWith(args[0].toLowerCase())) {
                 out.add("sellall");
+            }
+            // a category with aliases is offered by its aliases, otherwise by its id
+            for (CategoryConfig cat : market.categories()) {
+                for (String name : cat.aliases().isEmpty() ? List.of(cat.id()) : cat.aliases()) {
+                    if (StringUtil.startsWithIgnoreCase(name, args[0])) {
+                        out.add(name);
+                    }
+                }
             }
         } else if (args.length == 2 && args[0].equalsIgnoreCase("sellall")) {
             for (CategoryConfig cat : market.categories()) {
