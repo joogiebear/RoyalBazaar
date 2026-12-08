@@ -410,10 +410,16 @@ public final class BazaarService {
             run = run.thenCompose(sofar -> {
                 // looked up again: the caller's collection can predate a reload that changed the mode
                 MarketItem item = market.get(id);
-                if (item == null || !item.tradeMode().allows(TradeSide.SELL) || eco.countHeld(player, id) <= 0) {
+                // stop when they left: the old handle's inventory was saved at quit, so taking from it pays for
+                // items they keep
+                Player current = live(player);
+                if (current == null) {
                     return CompletableFuture.completedFuture(sofar);
                 }
-                return startSell(player, id, Long.MAX_VALUE).thenApply(sofar::plus);
+                if (item == null || !item.tradeMode().allows(TradeSide.SELL) || eco.countHeld(current, id) <= 0) {
+                    return CompletableFuture.completedFuture(sofar);
+                }
+                return startSell(current, id, Long.MAX_VALUE).thenApply(sofar::plus);
             });
         }
         UUID owner = player.getUniqueId();
