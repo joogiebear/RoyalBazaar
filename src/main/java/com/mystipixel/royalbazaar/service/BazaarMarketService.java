@@ -149,7 +149,7 @@ public final class BazaarMarketService implements BazaarMarket {
     }
 
     private static boolean mayTrade(Player player) {
-        return player.hasPermission(USE) || player.hasPermission(PERMISSION);
+        return player.hasPermission(USE);
     }
 
     private Trade refused() {
