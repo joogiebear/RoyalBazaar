@@ -1,15 +1,19 @@
 package com.mystipixel.royalbazaar.command;
 
 import com.mystipixel.royalbazaar.RoyalBazaarPlugin;
+import com.mystipixel.royalbazaar.api.BazaarMenu;
 import com.mystipixel.royalbazaar.gui.GuiManager;
 import com.mystipixel.royalbazaar.market.MarketItem;
 import com.mystipixel.royalbazaar.market.MarketManager;
 import com.mystipixel.royalbazaar.market.TradeMode;
 import com.mystipixel.royalbazaar.market.TradeSide;
 import com.mystipixel.royalbazaar.message.MessageManager;
+import com.mystipixel.royalbazaar.service.BazaarMarketService;
 import com.mystipixel.royalbazaar.service.BazaarService;
+import org.bukkit.Server;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.bukkit.plugin.ServicesManager;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -30,10 +34,31 @@ class BazaarCommandTest {
     private final BazaarService service = mock(BazaarService.class);
     private final MarketManager market = mock(MarketManager.class);
 
+    private final GuiManager gui = mock(GuiManager.class);
+    private final ServicesManager services = mock(ServicesManager.class);
+
     private BazaarCommand command() {
+        Server server = mock(Server.class);
+        when(plugin.getServer()).thenReturn(server);
+        when(server.getServicesManager()).thenReturn(services);
         when(plugin.messages()).thenReturn(messages);
         when(messages.get(anyString(), anyString())).thenAnswer(i -> i.getArgument(1));
-        return new BazaarCommand(plugin, mock(GuiManager.class), market, service);
+        return new BazaarCommand(plugin, gui, market, service,
+                new BazaarMarketService(messages, market, service, gui, null, () -> { }));
+    }
+
+    @Test
+    void aRegisteredMenuOpensInPlaceOfTheBazaarsOwn() {
+        Player player = mock(Player.class);
+        when(player.hasPermission("royalbazaar.use")).thenReturn(true);
+        BazaarMenu menu = mock(BazaarMenu.class);
+        when(menu.open(eq(player), any())).thenReturn(true);
+        when(services.load(BazaarMenu.class)).thenReturn(menu);
+
+        command().onCommand(player, null, "bazaar", new String[0]);
+
+        verify(menu).open(player, null);
+        verifyNoInteractions(gui);
     }
 
     @ParameterizedTest

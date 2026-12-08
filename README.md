@@ -118,6 +118,8 @@ Base command `/bazaar`, aliases **`/bz`**, `/rbazaar`.
 | `/bz` | Open the bazaar |
 | `/bz price <item>` | Show an item's live buy / sell / mid |
 | `/bz reload` | **Admin.** Reload config, categories, menus |
+| `/bz admin <set\|reset\|freeze\|unfreeze> <item> [mid]` | **Admin.** Set, reset or freeze an item's price on every server |
+| `/bz admin` | **Admin.** Opens the admin menu another plugin registered (`BazaarMenu`), else shows the usage |
 
 | Node | Default |
 |---|---|
@@ -417,6 +419,10 @@ engine:
 - **EconGuard** — a **pre-trade veto** seam exists: every trade is offered to EconGuard before any
   money or items move (rate limits, circuit breakers, wash-trade heuristics), plus a post-trade
   audit feed. *Currently permissive — the real API call is a TODO.*
+- **Other plugins** — `api.BazaarApi` buys for a player; `api.BazaarMarket` reads categories, items and
+  prices, runs a player's buys, sells and sell-alls through the menus' own path, and runs the admin
+  actions with the command's checks and messages; a registered `api.BazaarMenu` draws `/bazaar` and
+  `/bazaar admin` in place of the Bazaar's menus. All through Bukkit's `ServicesManager`.
 - **PlaceholderAPI** — `%royalbazaar_buy_<itemId>%`, `%royalbazaar_sell_<itemId>%`,
   `%royalbazaar_mid_<itemId>%`. Item ids keep their namespace.
 
