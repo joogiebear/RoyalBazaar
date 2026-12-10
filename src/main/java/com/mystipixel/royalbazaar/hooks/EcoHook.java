@@ -25,6 +25,7 @@ import java.util.function.UnaryOperator;
 public final class EcoHook {
 
     private final boolean present;
+    private final Map<String, Optional<ItemStack>> componentItems = new ConcurrentHashMap<>();
     private final Map<String, Optional<Material>> vanillaMaterials = new ConcurrentHashMap<>();
     // RoyalItems' dressing of a plain vanilla stack; identity when RoyalItems is absent
     private final UnaryOperator<ItemStack> dress = new RoyalItemsBridge();
@@ -39,6 +40,15 @@ public final class EcoHook {
 
     /** A fresh display stack for the id, or null if unknown. */
     public ItemStack resolve(String id, int amount) {
+        if (id.contains("[")) {
+            ItemStack template = componentItem(id);
+            if (template == null) {
+                return null;
+            }
+            ItemStack item = template.clone();
+            item.setAmount(amount);
+            return item;
+        }
         // vanilla ids go straight to Bukkit: eco's lookup doesn't reliably resolve minecraft:
         Material vanilla = vanillaMaterial(id);
         if (vanilla != null) {
@@ -64,6 +74,10 @@ public final class EcoHook {
     public boolean matches(String id, ItemStack stack) {
         if (stack == null || stack.getType().isAir()) {
             return false;
+        }
+        if (id.contains("[")) {
+            ItemStack template = componentItem(id);
+            return template != null && stack.getType() == template.getType() && template.isSimilar(stack);
         }
         Material vanilla = vanillaMaterial(id);
         if (vanilla != null) {
@@ -127,6 +141,15 @@ public final class EcoHook {
     }
 
     public int countHeld(Player player, String id) {
+        if (id.contains("[")) {
+            int total = 0;
+            for (ItemStack stack : player.getInventory().getStorageContents()) {
+                if (matches(id, stack)) {
+                    total += stack.getAmount();
+                }
+            }
+            return total;
+        }
         Material vanilla = vanillaMaterial(id);
         TestableItem custom = vanilla == null ? customItem(id) : null;
         if (vanilla == null && custom == null) {
@@ -143,6 +166,18 @@ public final class EcoHook {
             }
         }
         return total;
+    }
+
+    // Paper parses the same item/component syntax as /give; never match only the material.
+    private ItemStack componentItem(String id) {
+        return componentItems.computeIfAbsent(id, input -> {
+            try {
+                ItemStack item = Bukkit.getItemFactory().createItemStack(input);
+                return item.getType().isAir() ? Optional.empty() : Optional.of(item);
+            } catch (IllegalArgumentException invalid) {
+                return Optional.empty();
+            }
+        }).orElse(null);
     }
 
     // looked up once per count rather than once per slot
