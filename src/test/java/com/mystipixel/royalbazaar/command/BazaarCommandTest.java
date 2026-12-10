@@ -1,6 +1,7 @@
 package com.mystipixel.royalbazaar.command;
 
 import com.mystipixel.royalbazaar.RoyalBazaarPlugin;
+import com.mystipixel.royalbazaar.config.CategoryConfig;
 import com.mystipixel.royalbazaar.gui.GuiManager;
 import com.mystipixel.royalbazaar.market.MarketItem;
 import com.mystipixel.royalbazaar.market.MarketManager;
@@ -9,6 +10,8 @@ import com.mystipixel.royalbazaar.market.TradeSide;
 import com.mystipixel.royalbazaar.message.MessageManager;
 import com.mystipixel.royalbazaar.service.BazaarService;
 import org.bukkit.command.CommandSender;
+import org.bukkit.configuration.InvalidConfigurationException;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -18,6 +21,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -30,10 +34,42 @@ class BazaarCommandTest {
     private final BazaarService service = mock(BazaarService.class);
     private final MarketManager market = mock(MarketManager.class);
 
+    private final GuiManager gui = mock(GuiManager.class);
+
     private BazaarCommand command() {
         when(plugin.messages()).thenReturn(messages);
         when(messages.get(anyString(), anyString())).thenAnswer(i -> i.getArgument(1));
-        return new BazaarCommand(plugin, mock(GuiManager.class), market, service);
+        return new BazaarCommand(plugin, gui, market, service);
+    }
+
+    private static CategoryConfig category(String id, String yaml) throws InvalidConfigurationException {
+        YamlConfiguration root = new YamlConfiguration();
+        root.loadFromString(yaml);
+        return CategoryConfig.load(id, root, Logger.getLogger("test"), false, false);
+    }
+
+    @Test
+    void categoryArgumentOpensThatCategoryElseTheDefault() throws Exception {
+        when(market.categoryNamed("minerais")).thenReturn(category("mining", ""));
+        Player player = mock(Player.class);
+        when(player.hasPermission("royalbazaar.use")).thenReturn(true);
+        BazaarCommand command = command();
+
+        command.onCommand(player, null, "shop", new String[]{"minerais"});
+        command.onCommand(player, null, "shop", new String[]{"unknown"});
+
+        verify(gui).openCategory(player, "mining", 1);
+        verify(gui).openDefault(player);
+    }
+
+    @Test
+    void tabCompletionOffersCategoryAliasesOrIds() throws Exception {
+        when(market.categories()).thenReturn(List.of(
+                category("mining", "aliases: [minerais]"), category("farming", "")));
+        CommandSender sender = mock(CommandSender.class);
+
+        assertEquals(List.of("minerais"), command().onTabComplete(sender, null, "shop", new String[]{"mi"}));
+        assertEquals(List.of("farming"), command().onTabComplete(sender, null, "shop", new String[]{"F"}));
     }
 
     @ParameterizedTest

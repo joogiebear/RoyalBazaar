@@ -49,6 +49,18 @@ class MarketManagerTest {
             """;
 
     @Test
+    void categoryNamedMatchesIdsBeforeAliasesIgnoringCase(@TempDir Path tmp) throws Exception {
+        MarketManager market = new MarketManager(LOG);
+        CategoryConfig extras = category("extras", "aliases: [mining, inşaat]", true);
+        CategoryConfig mining = category("Mining", "", true);
+        market.load(List.of(extras, mining), 0.2, noShop(tmp));
+
+        assertSame(mining, market.categoryNamed("MINING"), "a file id wins over another category's alias");
+        assertSame(extras, market.categoryNamed("İNŞAAT"));
+        assertNull(market.categoryNamed("unknown"));
+    }
+
+    @Test
     void reloadKeepsLiveStateAndOnlyReportsNewItems(@TempDir Path tmp) throws Exception {
         MarketManager market = new MarketManager(LOG);
         Set<String> first = market.load(List.of(category("farming", FARMING, true)), 0.2, noShop(tmp));

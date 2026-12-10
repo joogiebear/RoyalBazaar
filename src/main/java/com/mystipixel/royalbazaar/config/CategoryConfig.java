@@ -45,6 +45,7 @@ public final class CategoryConfig {
     private final String displayName;
     private final String icon;      // eco lookup id for the main-menu icon
     private final int slot;         // where this category sits on the category rail / icon grid
+    private final List<String> aliases; // extra names /bazaar <category> accepts
     private final Defaults defaults;
     private final List<Group> groups;
     private final ConfigurationSection itemsSection;
@@ -52,13 +53,14 @@ public final class CategoryConfig {
     private final boolean npcArbitrageGuard;
     private final boolean skipNpcConflicts;
 
-    private CategoryConfig(String id, String displayName, String icon, int slot, Defaults defaults,
-                           List<Group> groups, ConfigurationSection itemsSection, Logger logger,
+    private CategoryConfig(String id, String displayName, String icon, int slot, List<String> aliases,
+                           Defaults defaults, List<Group> groups, ConfigurationSection itemsSection, Logger logger,
                            boolean npcArbitrageGuard, boolean skipNpcConflicts) {
         this.id = id;
         this.displayName = displayName;
         this.icon = icon;
         this.slot = slot;
+        this.aliases = aliases;
         this.defaults = defaults;
         this.groups = groups;
         this.itemsSection = itemsSection;
@@ -72,8 +74,12 @@ public final class CategoryConfig {
         String display = root.getString("name", id);
         String icon = root.getString("icon", "minecraft:chest");
         int slot = root.getInt("slot", 0);
+        List<String> aliases = root.getStringList("aliases").stream()
+                .map(String::trim)
+                .filter(alias -> !alias.isEmpty())
+                .toList();
         Defaults defaults = Defaults.from(root.getConfigurationSection("defaults"));
-        return new CategoryConfig(id, display, icon, slot, defaults,
+        return new CategoryConfig(id, display, icon, slot, aliases, defaults,
                 loadGroups(root.getConfigurationSection("groups")),
                 root.getConfigurationSection("items"), logger, npcArbitrageGuard, skipNpcConflicts);
     }
@@ -103,6 +109,8 @@ public final class CategoryConfig {
     public String displayName() { return displayName; }
     public String icon() { return icon; }
     public int slot() { return slot; }
+    /** Extra names {@code /bazaar <category>} accepts besides the id, ignoring case. */
+    public List<String> aliases() { return aliases; }
 
     // slot: is a raw inventory index, row:/column: are 1-indexed; -1 means flow into the next free slot
     private static int slotOf(ConfigurationSection sec) {
