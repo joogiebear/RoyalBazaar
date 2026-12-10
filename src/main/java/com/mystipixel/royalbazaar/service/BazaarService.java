@@ -271,7 +271,8 @@ public final class BazaarService {
 
         double cost = PricingEngine.buyCost(item, amount) * terms.markup();
         // relative slack so a caller passing back the exact figure it quoted isn't refused over rounding
-        if (cost > terms.maxCost() * (1 + 1e-9)) {
+        // written as a negated <= so a maxCost that is not a number refuses the buy instead of lifting the cap
+        if (!(cost <= terms.maxCost() * (1 + 1e-9))) {
             return failed(TradeResult.Status.PRICE_MOVED, TradeSide.BUY, itemId,
                     messages.get("trade.reasons.price-moved", "The price just changed. Check it and try again."));
         }
