@@ -112,6 +112,8 @@ Runs without the eco suite — you just lose custom items and EcoShop anchoring.
 ## Commands & permissions
 
 Base command `/bazaar`, aliases **`/bz`**, `/rbazaar`.
+Add more names (`/shop`, for example) with `command-aliases` in `config.yml`; they keep the command's
+tab completion and apply on restart.
 
 | Command | |
 |---|---|
