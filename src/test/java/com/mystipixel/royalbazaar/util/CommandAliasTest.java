@@ -20,6 +20,7 @@ import static org.mockito.Mockito.*;
 class CommandAliasTest {
 
     private final CommandMap map = mock(CommandMap.class);
+    private final org.bukkit.scheduler.BukkitScheduler scheduler = mock(org.bukkit.scheduler.BukkitScheduler.class);
     private final Logger logger = mock(Logger.class);
     private final Plugin plugin = mock(Plugin.class);
     private final PluginCommand target = mock(PluginCommand.class);
@@ -27,6 +28,7 @@ class CommandAliasTest {
     CommandAliasTest() {
         Server server = mock(Server.class);
         when(server.getCommandMap()).thenReturn(map);
+        when(server.getScheduler()).thenReturn(scheduler);
         when(plugin.getServer()).thenReturn(server);
         when(plugin.getName()).thenReturn("Plugin");
         when(plugin.getLogger()).thenReturn(logger);
@@ -65,5 +67,25 @@ class CommandAliasTest {
         ArgumentCaptor<String> warning = ArgumentCaptor.forClass(String.class);
         verify(logger).warning(warning.capture());
         assertTrue(warning.getValue().contains("/other"));
+    }
+
+    @Test void aLabelTakenByALaterPluginIsReportedOnceTheServerHasLoaded() {
+        when(map.register(anyString(), anyString(), any())).thenReturn(true);
+        CommandAlias.registerAll(plugin, target, List.of("shop", "store"));
+        ArgumentCaptor<Command> registered = ArgumentCaptor.forClass(Command.class);
+        verify(map).register(eq("store"), eq("plugin"), registered.capture());
+        ArgumentCaptor<Runnable> afterLoad = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).runTask(eq(plugin), afterLoad.capture());
+        verify(logger, never()).warning(anyString());
+
+        Command other = mock(Command.class);
+        when(other.getName()).thenReturn("other");
+        when(map.getCommand("shop")).thenReturn(other);
+        when(map.getCommand("store")).thenReturn(registered.getValue());
+        afterLoad.getValue().run();
+
+        ArgumentCaptor<String> warning = ArgumentCaptor.forClass(String.class);
+        verify(logger).warning(warning.capture());
+        assertTrue(warning.getValue().contains("/shop") && warning.getValue().contains("/other"));
     }
 }

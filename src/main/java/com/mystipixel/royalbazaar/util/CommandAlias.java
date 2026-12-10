@@ -7,8 +7,10 @@ import org.bukkit.command.PluginCommand;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.NotNull;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * An extra label for a plugin command, set in config.yml. Unlike a commands.yml alias, it runs the same
@@ -36,11 +38,13 @@ public final class CommandAlias extends Command {
 
     /**
      * Registers each label for {@code target}. When the label is already mapped, Paper decides whether the
-     * existing mapping is kept (the label is skipped) or replaced; both log a warning.
+     * existing mapping is kept (the label is skipped) or replaced; both log a warning. A plugin that enables
+     * later can still take the label, so the labels are checked again once the server has finished loading.
      */
     public static void registerAll(Plugin plugin, PluginCommand target, List<String> labels) {
         String prefix = plugin.getName().toLowerCase(Locale.ROOT);
         CommandMap map = plugin.getServer().getCommandMap();
+        Map<String, CommandAlias> registered = new LinkedHashMap<>();
         for (String raw : labels) {
             String label = raw.toLowerCase(Locale.ROOT).trim();
             if (label.isEmpty() || label.contains(" ") || label.contains(":")) {
@@ -48,12 +52,32 @@ public final class CommandAlias extends Command {
                 continue;
             }
             Command previous = map.getCommand(label);
-            if (!map.register(label, prefix, new CommandAlias(label, target))) {
+            CommandAlias alias = new CommandAlias(label, target);
+            if (!map.register(label, prefix, alias)) {
                 plugin.getLogger().warning("Command alias /" + label + " is taken by another command; only /"
                         + prefix + ":" + label + " opens this one.");
             } else if (previous != null) {
                 plugin.getLogger().warning("Command alias /" + label + " replaces the mapping of /" + previous.getName() + ".");
+                registered.put(label, alias);
+            } else {
+                registered.put(label, alias);
             }
         }
+        if (!registered.isEmpty()) {
+            // The first tick runs after every plugin has enabled.
+            plugin.getServer().getScheduler().runTask(plugin, () -> reportLost(plugin, map, prefix, registered));
+        }
+    }
+
+    // A label another plugin registered after this one no longer reaches the alias.
+    private static void reportLost(Plugin plugin, CommandMap map, String prefix, Map<String, CommandAlias> registered) {
+        registered.forEach((label, alias) -> {
+            Command current = map.getCommand(label);
+            if (current != alias) {
+                plugin.getLogger().warning("Command alias /" + label + " was taken"
+                        + (current == null ? "" : " by /" + current.getName()) + " after startup; only /"
+                        + prefix + ":" + label + " opens this one.");
+            }
+        });
     }
 }
