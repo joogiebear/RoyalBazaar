@@ -1,3 +1,10 @@
+## 2026.50.2 - 2026-12-09
+
+### Fixes
+- check command aliases again after late command registration (`5d0adb8`)
+- warn when a later plugin takes a command alias (`0d1aaf0`)
+- sell vanilla items that RoyalItems has dressed (`a404812`)
+
 ## 2026.50.1 - 2026-12-09
 
 ### Features
