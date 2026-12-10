@@ -84,6 +84,16 @@ public final class GuiManager {
     }
 
     /**
+     * Whether {@code item}'s display name, id or a translated name contains {@code needle}, which must
+     * already be {@link ItemNames#normalize normalised}.
+     */
+    public boolean matches(MarketItem item, String needle) {
+        return normalizedNames.computeIfAbsent(item.displayName(), ItemNames::normalize).contains(needle)
+                || item.id().toLowerCase(Locale.ROOT).contains(needle)
+                || itemNames.translatedNameContains(item.id(), needle);
+    }
+
+    /**
      * Search results, rendered with the category template. Matches display name, id and translated
      * names from {@link ItemNames}, ignoring case and accents.
      */
@@ -92,9 +102,7 @@ public final class GuiManager {
         List<MarketItem> hits = new ArrayList<>();
         if (!needle.isEmpty()) {
             for (MarketItem item : market.all()) {
-                if (normalizedNames.computeIfAbsent(item.displayName(), ItemNames::normalize).contains(needle)
-                        || item.id().toLowerCase(Locale.ROOT).contains(needle)
-                        || itemNames.translatedNameContains(item.id(), needle)) {
+                if (matches(item, needle)) {
                     hits.add(item);
                 }
             }

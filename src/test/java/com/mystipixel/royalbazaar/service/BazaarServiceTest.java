@@ -269,6 +269,18 @@ class BazaarServiceTest {
     }
 
     @Test
+    void failedAdminWriteAnswersWithNoRowInsteadOfFailing() {
+        // admin menus reopen from this future; an exceptional one would skip them
+        database.close();
+        CompletableFuture<StateRow> price = service.setMid(item.id(), 5);
+        CompletableFuture<StateRow> freeze = service.setFrozen(item.id(), true);
+        assertNull(await(price));
+        assertNull(await(freeze));
+        assertFalse(price.isCompletedExceptionally());
+        assertFalse(freeze.isCompletedExceptionally());
+    }
+
+    @Test
     void guardRejectionNeverChargesOrConsumesItems() throws SQLException {
         when(guard.allow(eq(player), eq(TradeSide.SELL), eq(item.id()), anyLong(), anyDouble()))
                 .thenReturn(false);

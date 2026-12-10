@@ -29,7 +29,7 @@ admin-reset: "&aReset &f{item}&a to its base price: &e{old} &7-> &e{new}"
 admin-freeze: "&eFroze &f{item}&e on every server: trades refused, price held until you unfreeze it."
 admin-unfreeze: "&aUnfroze &f{item}&a: trading and reversion resumed."
 # admin command on an item a reload just listed, before its price row is written
-admin-missing: "&c{item} has no stored price yet. Try again in a moment."
+admin-missing: "&cThe change to {item} was not saved. Try again in a moment."
 
 trade:
   bought: "&aBought &f{amount} &afor &e${total}"
@@ -44,6 +44,8 @@ trade:
     unknown-item: "Unknown item."
     invalid-amount: "Invalid amount."
     frozen: "This item is temporarily frozen."
+    # a trade through another plugin's menu by a player without royalbazaar.use
+    no-permission: "You may not trade at the bazaar."
     # {max} is max-order from config.yml
     max-order: "You can buy at most {max} at once."
     unavailable: "This item is currently unavailable."
