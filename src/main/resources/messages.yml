@@ -7,6 +7,8 @@ no-permission: "&cNo permission."
 reloaded: "&aRoyalBazaar reloaded."
 price-usage: "&cUsage: /bazaar price <item>"
 unknown-item: "&cUnknown item: {item}"
+# /bazaar <name> when no category has that id or alias
+category-not-found: "&cNo category is called {category}. Opening the bazaar instead."
 price-line: "&e{item}&7: buy &a${buy} &7sell &e${sell} &7(mid {mid})"
 # Shown instead of a price for a direction an item can't be traded in (trade_mode in its category file).
 price-unavailable: "-"

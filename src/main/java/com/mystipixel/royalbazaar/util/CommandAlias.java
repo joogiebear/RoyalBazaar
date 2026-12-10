@@ -4,6 +4,7 @@ import org.bukkit.command.Command;
 import org.bukkit.command.CommandMap;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.PluginCommand;
+import org.bukkit.command.PluginIdentifiableCommand;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.NotNull;
 
@@ -82,10 +83,18 @@ public final class CommandAlias extends Command {
             boolean lost = current != entry.getValue();
             if (lost) {
                 plugin.getLogger().warning("Command alias /" + label + " was taken"
-                        + (current == null ? "" : " by /" + current.getName()) + " after startup; only /"
+                        + (current == null ? "" : " by " + owner(current)) + " after startup; only /"
                         + prefix + ":" + label + " opens this one.");
             }
             return lost;
         });
+    }
+
+    // "EcoShop's /shop" when the command says which plugin it belongs to, else "/shop"
+    private static String owner(Command command) {
+        if (command instanceof PluginIdentifiableCommand identifiable && identifiable.getPlugin() != null) {
+            return identifiable.getPlugin().getName() + "'s /" + command.getName();
+        }
+        return "/" + command.getName();
     }
 }

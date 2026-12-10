@@ -83,8 +83,14 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
             case "admin" -> admin(sender, args);
             default -> {
                 if (sender instanceof Player player) {
-                    // /bazaar <category id or alias>; anything else opens the default category
-                    openShop(player, market.categoryNamed(args[0]));
+                    // /bazaar <category id or alias>; anything else opens the default category and says so
+                    CategoryConfig named = market.categoryNamed(args[0]);
+                    if (named == null) {
+                        plugin.messages().send(player, "category-not-found",
+                                "&cNo category is called {category}. Opening the bazaar instead.",
+                                Map.of("category", args[0]));
+                    }
+                    openShop(player, named);
                 }
             }
         }
