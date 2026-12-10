@@ -25,31 +25,43 @@ public final class VaultHook {
         return economy != null;
     }
 
+    /**
+     * Vault's current provider. Looked up on every call, so an economy that registers or is replaced
+     * after startup is used at once; the last one found is kept if Vault briefly has none.
+     */
+    private Economy economy() {
+        RegisteredServiceProvider<Economy> rsp = Bukkit.getServicesManager().getRegistration(Economy.class);
+        if (rsp != null && rsp.getProvider() != null) {
+            economy = rsp.getProvider();
+        }
+        return economy;
+    }
+
     public boolean isReady() {
-        return economy != null;
+        return economy() != null;
     }
 
     public double balance(OfflinePlayer player) {
-        return economy.getBalance(player);
+        return economy().getBalance(player);
     }
 
     public boolean has(OfflinePlayer player, double amount) {
-        return economy.has(player, amount);
+        return economy().has(player, amount);
     }
 
     public boolean withdraw(OfflinePlayer player, double amount) {
-        EconomyResponse r = economy.withdrawPlayer(player, amount);
+        EconomyResponse r = economy().withdrawPlayer(player, amount);
         return r.transactionSuccess();
     }
 
     public boolean deposit(OfflinePlayer player, double amount) {
-        EconomyResponse r = economy.depositPlayer(player, amount);
+        EconomyResponse r = economy().depositPlayer(player, amount);
         return r.transactionSuccess();
     }
 
     /** Format a balance the way the server's economy does (whole coins, for most economies). */
     public String format(double amount) {
-        return economy == null ? String.format("%,.2f", amount) : economy.format(amount);
+        return economy() == null ? String.format("%,.2f", amount) : economy().format(amount);
     }
 
     /**
