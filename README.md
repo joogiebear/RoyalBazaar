@@ -178,8 +178,9 @@ Adding an item is one block. Removing it is deleting the block. The `defaults:` 
 
 `item:` also accepts Paper's `/give` component syntax, for example
 `'minecraft:potion[minecraft:potion_contents={potion:"minecraft:healing"}]'`. Such a listing compares
-the complete item, so other potion effects, strengths, names or custom data do not match. Plain
-material ids and eco lookups keep their existing behavior.
+the complete item (apart from `trading.ignored-data-namespaces`), so other potion effects,
+strengths, names or custom data do not match. Plain material ids and eco lookups keep their existing
+behavior.
 
 ### Buy-only and sell-only items
 
