@@ -14,6 +14,8 @@ softdepend:
   - EconGuard
   - RoyalBank
   - RoyalItems
+  - EcoBits
+  - RoyalEconomy
 # JDBC + connection pool are downloaded at runtime by Paper's library loader.
 # Keep these versions identical to the matching dependencies in pom.xml.
 libraries:
