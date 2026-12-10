@@ -86,7 +86,7 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
                     // /bazaar <category id or alias>; anything else opens the default category and says so
                     CategoryConfig named = market.categoryNamed(args[0]);
                     if (named == null) {
-                        plugin.messages().send(player, "unknown-category",
+                        plugin.messages().send(player, "category-not-found",
                                 "&cNo category is called {category}. Opening the bazaar instead.",
                                 Map.of("category", args[0]));
                     }
