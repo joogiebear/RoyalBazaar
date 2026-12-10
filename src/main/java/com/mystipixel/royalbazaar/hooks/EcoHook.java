@@ -15,6 +15,7 @@ import org.bukkit.inventory.meta.ItemMeta;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.UnaryOperator;
 
 /**
  * Item resolution. A bazaar id is an eco lookup key ({@code minecraft:diamond},
@@ -25,6 +26,8 @@ public final class EcoHook {
 
     private final boolean present;
     private final Map<String, Optional<Material>> vanillaMaterials = new ConcurrentHashMap<>();
+    // RoyalItems' dressing of a plain vanilla stack; identity when RoyalItems is absent
+    private final UnaryOperator<ItemStack> dress = new RoyalItemsBridge();
 
     public EcoHook() {
         this.present = Bukkit.getPluginManager().isPluginEnabled("eco");
@@ -64,7 +67,7 @@ public final class EcoHook {
         }
         Material vanilla = vanillaMaterial(id);
         if (vanilla != null) {
-            if (stack.getType() != vanilla || !isPlain(stack)) {
+            if (stack.getType() != vanilla || !(isPlain(stack) || isDressed(stack))) {
                 return false;
             }
             // A custom eco item can sit on the same material (e.g. enchanted_wheat on WHEAT);
@@ -88,6 +91,16 @@ public final class EcoHook {
             }
         }
         return false;
+    }
+
+    // exactly RoyalItems' dressing of the plain material and nothing else: a renamed or enchanted stack isn't
+    private boolean isDressed(ItemStack stack) {
+        try {
+            ItemStack dressed = dress.apply(new ItemStack(stack.getType()));
+            return dressed != null && dressed.hasItemMeta() && stack.isSimilar(dressed);
+        } catch (RuntimeException | LinkageError e) {
+            return false;
+        }
     }
 
     // a vanilla listing prices the plain item, so sell must never take an enchanted, damaged,
