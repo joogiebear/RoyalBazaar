@@ -6,7 +6,7 @@
 # A buy or sell button whose direction the item's trade_mode turns off is drawn with its disabled-item
 # and disabled-lore instead (when set); clicking it shows the refusal message from messages.yml.
 
-title: "%rbazaar_category_id% &7» &f%rbazaar_item_display%"
+title: "&f%rbazaar_category% &7» &f%rbazaar_item_display%"
 command: []
 rows: 4
 
