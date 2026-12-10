@@ -1,3 +1,19 @@
+## 2026.50.1 - 2026-12-09
+
+### Features
+- register extra command labels from command-aliases (`2f5fff7`)
+- let other plugins read the market, trade for players and draw /bazaar (`773bcb6`)
+
+### Fixes
+- report a command alias that replaces another plugin's alias (`1eb3e9b`)
+- refuse a buy whose agreed cost is not a number (`1325dd6`)
+- trade for a player only with royalbazaar.use (`0d716f7`)
+
+### Documentation
+- document command-aliases (`77e2e54`)
+- Paper decides whether an existing mapping is replaced (`8f45293`)
+- say a command alias replaces an existing mapping (`d8a67ad`)
+
 ## 2026.50.0 - 2026-12-09
 
 ### Features
