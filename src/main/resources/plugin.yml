@@ -22,12 +22,12 @@ libraries:
 commands:
   bazaar:
     description: Open the Bazaar.
-    usage: /bazaar [sellall [category]|price <item>|reload|admin <set|freeze|unfreeze|reset> <item> [mid]]
+    usage: /bazaar [sellall [category]|price <item>|reload|admin [<set|freeze|unfreeze|reset> <item> [mid]]]
     aliases: [bz, rbazaar]
 permissions:
   royalbazaar.use:
     description: Open and trade on the Bazaar.
     default: true
   royalbazaar.admin:
-    description: Reload config and inspect prices.
+    description: Reload config, set, reset and freeze prices.
     default: op

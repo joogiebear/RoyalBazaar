@@ -1,6 +1,7 @@
 package com.mystipixel.royalbazaar.command;
 
 import com.mystipixel.royalbazaar.RoyalBazaarPlugin;
+import com.mystipixel.royalbazaar.api.BazaarMenu;
 import com.mystipixel.royalbazaar.config.CategoryConfig;
 import com.mystipixel.royalbazaar.gui.GuiManager;
 import com.mystipixel.royalbazaar.market.MarketItem;
@@ -8,11 +9,14 @@ import com.mystipixel.royalbazaar.market.MarketManager;
 import com.mystipixel.royalbazaar.market.TradeMode;
 import com.mystipixel.royalbazaar.market.TradeSide;
 import com.mystipixel.royalbazaar.message.MessageManager;
+import com.mystipixel.royalbazaar.service.BazaarMarketService;
 import com.mystipixel.royalbazaar.service.BazaarService;
+import org.bukkit.Server;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
+import org.bukkit.plugin.ServicesManager;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -35,11 +39,16 @@ class BazaarCommandTest {
     private final MarketManager market = mock(MarketManager.class);
 
     private final GuiManager gui = mock(GuiManager.class);
+    private final ServicesManager services = mock(ServicesManager.class);
 
     private BazaarCommand command() {
+        Server server = mock(Server.class);
+        when(plugin.getServer()).thenReturn(server);
+        when(server.getServicesManager()).thenReturn(services);
         when(plugin.messages()).thenReturn(messages);
         when(messages.get(anyString(), anyString())).thenAnswer(i -> i.getArgument(1));
-        return new BazaarCommand(plugin, gui, market, service);
+        return new BazaarCommand(plugin, gui, market, service,
+                new BazaarMarketService(messages, market, service, gui, null, () -> { }));
     }
 
     private static CategoryConfig category(String id, String yaml) throws InvalidConfigurationException {
@@ -70,6 +79,20 @@ class BazaarCommandTest {
 
         assertEquals(List.of("minerais"), command().onTabComplete(sender, null, "shop", new String[]{"mi"}));
         assertEquals(List.of("farming"), command().onTabComplete(sender, null, "shop", new String[]{"F"}));
+    }
+
+    @Test
+    void aRegisteredMenuOpensInPlaceOfTheBazaarsOwn() {
+        Player player = mock(Player.class);
+        when(player.hasPermission("royalbazaar.use")).thenReturn(true);
+        BazaarMenu menu = mock(BazaarMenu.class);
+        when(menu.open(eq(player), any())).thenReturn(true);
+        when(services.load(BazaarMenu.class)).thenReturn(menu);
+
+        command().onCommand(player, null, "bazaar", new String[0]);
+
+        verify(menu).open(player, null);
+        verifyNoInteractions(gui);
     }
 
     @ParameterizedTest
