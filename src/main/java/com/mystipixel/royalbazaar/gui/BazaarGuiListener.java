@@ -3,6 +3,7 @@ package com.mystipixel.royalbazaar.gui;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
@@ -39,6 +40,10 @@ public final class BazaarGuiListener implements Listener {
         }
         event.setCancelled(true);
         if (view == null || event.getClickedInventory() != top) {
+            return;
+        }
+        // a double click arrives as LEFT then DOUBLE_CLICK, which would run the slot twice
+        if (event.getClick() == ClickType.DOUBLE_CLICK || event.getClick() == ClickType.CREATIVE) {
             return;
         }
         int slot = event.getRawSlot();

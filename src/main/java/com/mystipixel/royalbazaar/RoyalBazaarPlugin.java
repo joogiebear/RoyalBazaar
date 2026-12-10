@@ -21,6 +21,7 @@ import com.mystipixel.royalbazaar.market.MarketItem;
 import com.mystipixel.royalbazaar.market.MarketManager;
 import com.mystipixel.royalbazaar.service.BazaarMarketService;
 import com.mystipixel.royalbazaar.service.BazaarService;
+import com.mystipixel.royalbazaar.service.ReturnsListener;
 import com.mystipixel.royalbazaar.service.MainQueue;
 import com.mystipixel.royalbazaar.service.MarketEngine;
 import com.mystipixel.royalbazaar.service.PriceRefresher;
@@ -151,6 +152,11 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         AmountPrompt prompt = new AmountPrompt(service, gui, messages, textInput);
         EffectDispatcher dispatcher = new EffectDispatcher(gui, service, prompt, messages, market, textInput);
         getServer().getPluginManager().registerEvents(new BazaarGuiListener(gui, dispatcher), this);
+        getServer().getPluginManager().registerEvents(new ReturnsListener(service), this);
+        // after a reload or a late start, players already online are not joining again
+        for (org.bukkit.entity.Player online : getServer().getOnlinePlayers()) {
+            service.deliverReturns(online);
+        }
 
         BazaarMarketService admin = new BazaarMarketService(messages, market, service, gui, eco, this::reloadEverything);
         BazaarCommand command = new BazaarCommand(this, gui, market, service, admin);

@@ -38,6 +38,8 @@ trade:
   sold: "&aSold &f{amount} &afor &e${total}"
   done: "&aDone: &f{amount} &7for &e${total}"
   failed: "&c{reason}"
+  # on join, for items a refused sale could not hand back because the seller had left
+  returned-while-away: "&aYou got back &f{amount} &aitem(s) from a bazaar sale that didn't go through."
   # {reason} in trade.failed: why a trade was refused
   reasons:
     # the trade goes against the item's trade_mode

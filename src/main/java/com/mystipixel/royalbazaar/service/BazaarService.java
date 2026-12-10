@@ -345,6 +345,8 @@ public final class BazaarService {
             });
         }
         giveItems(buyer, itemId, maxStack, (int) qty);
+        // so a crash before the next autosave can't keep the money paid and lose the items, or the reverse
+        buyer.saveData();
         recordLocally(buyer, itemId, TradeSide.BUY, qty, charge);
         return CompletableFuture.completedFuture(TradeResult.ok(TradeSide.BUY, itemId, qty, charge));
     }
@@ -529,6 +531,11 @@ public final class BazaarService {
                                 "Payment failed. Your items have been returned."));
             });
         }
+        Player seller = live(player);
+        if (seller != null) {
+            // so a crash before the next autosave can't bring the sold items back
+            seller.saveData();
+        }
         recordLocally(player, itemId, TradeSide.SELL, qty, proceeds);
         return CompletableFuture.completedFuture(TradeResult.ok(TradeSide.SELL, itemId, qty, proceeds));
     }
@@ -536,9 +543,7 @@ public final class BazaarService {
     private void giveBack(Player seller, List<ItemStack> taken, String itemId) {
         Player player = live(seller);
         if (player == null) {
-            int count = taken.stream().mapToInt(ItemStack::getAmount).sum();
-            logger.severe("Could not return " + count + " " + itemId + " to " + seller.getName() + " ("
-                    + seller.getUniqueId() + "), who left while a bazaar sale was refused. Give them back by hand.");
+            keepForLater(seller, taken, itemId);
             return;
         }
         for (ItemStack stack : taken) {
@@ -546,6 +551,72 @@ public final class BazaarService {
                 player.getWorld().dropItemNaturally(player.getLocation(), drop);
             }
         }
+    }
+
+    // The seller left, and their inventory was saved without these: keep them in the database for their next join.
+    private void keepForLater(Player seller, List<ItemStack> taken, String itemId) {
+        int count = taken.stream().mapToInt(ItemStack::getAmount).sum();
+        UUID owner = seller.getUniqueId();
+        List<BazaarDatabase.PendingReturn> stacks = new ArrayList<>();
+        for (ItemStack stack : taken) {
+            stacks.add(new BazaarDatabase.PendingReturn(itemId, stack.serializeAsBytes()));
+        }
+        try {
+            db.submit("keep returns for " + owner, () -> {
+                database.addReturns(owner, stacks);
+                return null;
+            }).whenComplete((ignored, failure) -> {
+                if (failure != null) {
+                    logger.log(Level.SEVERE, "Could not return " + count + " " + itemId + " to " + seller.getName()
+                            + " (" + owner + "), who left while a bazaar sale was refused. Give them back by hand.", failure);
+                }
+            });
+        } catch (RuntimeException closing) {
+            logger.log(Level.SEVERE, "Could not return " + count + " " + itemId + " to " + seller.getName()
+                    + " (" + owner + "), who left while a bazaar sale was refused. Give them back by hand.", closing);
+        }
+    }
+
+    /**
+     * Hands over stacks kept for a player whose refused sale finished after they left. Completes on the main
+     * thread; if they have left again by then, the stacks are kept for the next join.
+     */
+    public void deliverReturns(Player player) {
+        UUID owner = player.getUniqueId();
+        db.submit("returns for " + owner, () -> database.takeReturns(owner))
+                .handleAsync((stacks, failure) -> {
+                    if (failure != null) {
+                        logger.log(Level.WARNING, "Could not check for bazaar items to return to " + player.getName()
+                                + "; they are kept for the next join.", failure);
+                        return null;
+                    }
+                    if (stacks.isEmpty()) {
+                        return null;
+                    }
+                    Player current = live(player);
+                    List<ItemStack> items = new ArrayList<>();
+                    for (BazaarDatabase.PendingReturn stack : stacks) {
+                        items.add(ItemStack.deserializeBytes(stack.stack()));
+                    }
+                    if (current == null) {
+                        keepForLater(player, items, stacks.get(0).itemId());
+                        return null;
+                    }
+                    int count = 0;
+                    for (ItemStack item : items) {
+                        count += item.getAmount();
+                        for (ItemStack drop : current.getInventory().addItem(item).values()) {
+                            current.getWorld().dropItemNaturally(current.getLocation(), drop);
+                        }
+                    }
+                    current.saveData();
+                    logger.info("Returned " + count + " item(s) to " + current.getName()
+                            + " from a bazaar sale that was refused after they left.");
+                    messages.send(current, "trade.returned-while-away",
+                            "&aYou got back &f{amount} &aitem(s) from a bazaar sale that didn't go through.",
+                            Map.of("amount", String.valueOf(count)));
+                    return null;
+                }, db.mainThread());
     }
 
     private void recordLocally(Player player, String itemId, TradeSide side, long qty, double total) {
