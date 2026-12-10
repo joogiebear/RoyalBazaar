@@ -1,3 +1,30 @@
+## 2026.50.0 - 2026-12-09
+
+### Features
+- open a category with /bazaar <category> (`97ccf61`)
+- public API for other plugins to quote and buy from the Bazaar (`7b3fc94`)
+
+### Fixes
+- stop a sell-all once the player leaves (`107ff0e`)
+- reuse parsed category rail icons and normalised item names across menu renders (`244ceb3`)
+- prune the trade log with the price history (`48b897e`)
+- remember vanilla materials by id and look up custom items once per count (`635b9c4`)
+- look for existing indexes only in the bazaar's own database (`34a5d5b`)
+- index price history by time and work out its stats on one server (`0f5babc`)
+- refuse non-positive API buy terms and expose the buyer's balance (`f36e247`)
+
+### Documentation
+- say each server needs its own database for now (`0e920c7`)
+
+### Other
+- Address review: log failed trades, survive the disable race, unbatch the reversion CAS (`ce6ddeb`)
+- Tell the player when sell-all hands items back after a price move (`9b5aeb2`)
+- Land reverting prices on base instead of rewriting them forever (`35d570a`)
+- Document sharing one Bazaar database across servers (`6ac3b1c`)
+- Test two servers sharing one Bazaar database (`4cb1464`)
+- Update tests for asynchronous trades and database-held prices (`ab21c64`)
+- Share Bazaar prices across servers through the database (work in progress) (`99309cf`)
+
 ## 2026.41.3 - 2026-10-11
 
 ### Fixes
