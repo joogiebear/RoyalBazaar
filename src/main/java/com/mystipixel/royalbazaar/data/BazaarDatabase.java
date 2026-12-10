@@ -40,7 +40,7 @@ public final class BazaarDatabase {
 
     public enum Type { SQLITE, MYSQL }
 
-    static final int SCHEMA_VERSION = 2;
+    static final int SCHEMA_VERSION = 3;
     static final int TRANSACTION_ATTEMPTS = 3;
 
     private static final String SELECT_ROW = "SELECT item_id, mid_price, mid_yesterday, frozen, version, updated_at"
@@ -165,6 +165,19 @@ public final class BazaarDatabase {
                             + "week_high DOUBLE PRECISION NOT NULL,"
                             + "day_then DOUBLE PRECISION NOT NULL)");
                 }
+            }
+            if (from < 3) {
+                // items a refused sale could not hand back because the seller had left; given on their next join
+                String autoIncrement = dialect == Dialect.MYSQL ? "AUTO_INCREMENT" : "AUTOINCREMENT";
+                try (Statement st = c.createStatement()) {
+                    st.executeUpdate("CREATE TABLE IF NOT EXISTS rb_returns ("
+                            + "id INTEGER PRIMARY KEY " + autoIncrement + ","
+                            + "player CHAR(36) NOT NULL,"
+                            + "item_id VARCHAR(96) NOT NULL,"
+                            + "stack " + (dialect == Dialect.MYSQL ? "MEDIUMBLOB" : "BLOB") + " NOT NULL,"
+                            + "ts BIGINT NOT NULL)");
+                }
+                createIndexIfMissing(c, dialect, "idx_rb_returns_player", "rb_returns", "player");
             }
         });
         if (before < SCHEMA_VERSION) {
@@ -386,6 +399,61 @@ public final class BazaarDatabase {
                 return keys.next() ? keys.getLong(1) : 0;
             }
         }
+    }
+
+    /** One stack waiting to go back to a seller who left while their sale was refused. */
+    public record PendingReturn(String itemId, byte[] stack) {
+    }
+
+    /** Keeps stacks for a player who is not online to take them back. */
+    public void addReturns(UUID player, List<PendingReturn> stacks) throws SQLException {
+        long now = System.currentTimeMillis();
+        db.inTransaction(tx -> {
+            try (PreparedStatement ps = tx.connection().prepareStatement(
+                    "INSERT INTO rb_returns (player, item_id, stack, ts) VALUES (?,?,?,?)")) {
+                for (PendingReturn stack : stacks) {
+                    ps.setString(1, player.toString());
+                    ps.setString(2, stack.itemId());
+                    ps.setBytes(3, stack.stack());
+                    ps.setLong(4, now);
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+            return null;
+        });
+    }
+
+    /**
+     * Removes and returns everything kept for a player, in one transaction, so with servers sharing the
+     * database only one of them hands the stacks over.
+     */
+    public List<PendingReturn> takeReturns(UUID player) throws SQLException {
+        return db.inTransaction(tx -> {
+            List<PendingReturn> out = new ArrayList<>();
+            List<Long> ids = new ArrayList<>();
+            String lock = type == Type.MYSQL ? " FOR UPDATE" : "";
+            try (PreparedStatement ps = tx.connection().prepareStatement(
+                    "SELECT id, item_id, stack FROM rb_returns WHERE player = ? ORDER BY id" + lock)) {
+                ps.setString(1, player.toString());
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        ids.add(rs.getLong(1));
+                        out.add(new PendingReturn(rs.getString(2), rs.getBytes(3)));
+                    }
+                }
+            }
+            if (!ids.isEmpty()) {
+                try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM rb_returns WHERE id = ?")) {
+                    for (long id : ids) {
+                        ps.setLong(1, id);
+                        ps.addBatch();
+                    }
+                    ps.executeBatch();
+                }
+            }
+            return out;
+        });
     }
 
     /** Admin set or reset. {@code mid} must already be clamped. */
