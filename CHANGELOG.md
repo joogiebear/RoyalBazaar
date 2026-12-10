@@ -1,3 +1,19 @@
+## 2026.50.3 - 2026-12-10
+
+### Features
+- let annotation-only item data through on plain sales (`593e168`)
+- match native item components in Bazaar listings (`567aae2`)
+
+### Fixes
+- follow Vault's current economy provider (`3881e53`)
+- log which Vault economy is in use (`7c51133`)
+- warn when a listing's item components cannot be read (`940bf41`)
+- show the category name in the product menu title (#52) (`e29f17e`)
+- give back items from a refused sale after the seller logs out (#51) (`9f9a037`)
+- load after EcoBits and RoyalEconomy (#50) (`68bc945`)
+- use a message key of its own for an unknown /bazaar category (`5330f05`)
+- say when /bazaar <name> matches no category, and name the plugin that took an alias (`e97c6aa`)
+
 ## 2026.50.2 - 2026-12-09
 
 ### Fixes
