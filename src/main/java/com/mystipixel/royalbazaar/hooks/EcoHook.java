@@ -213,6 +213,12 @@ public final class EcoHook {
                 ItemStack item = Bukkit.getItemFactory().createItemStack(input);
                 return item.getType().isAir() ? Optional.empty() : Optional.of(item);
             } catch (IllegalArgumentException invalid) {
+                // once per id: the result is cached, and a silent miss leaves a listing nobody can trade
+                java.util.logging.Logger log = Bukkit.getLogger();
+                if (log != null) {
+                    log.warning("[RoyalBazaar] Item '" + input + "' is not valid /give syntax, so its listing"
+                            + " cannot be traded: " + invalid.getMessage());
+                }
                 return Optional.empty();
             }
         }).orElse(null);
