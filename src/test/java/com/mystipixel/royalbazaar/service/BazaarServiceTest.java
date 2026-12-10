@@ -379,6 +379,16 @@ class BazaarServiceTest {
     }
 
     @Test
+    void sellAllStopsOnceThePlayerHasLeft() throws SQLException {
+        when(server.getPlayer(player.getUniqueId())).thenReturn(null);
+        var result = await(service.sellAll(player, List.of(item)));
+        assertTrue(result.soldNothing());
+        assertEquals(14, heldCustom());
+        assertNoSaleRecorded();
+        verifyNoInteractions(vault);
+    }
+
+    @Test
     void sellAllSellsTheSellableItemsAndLeavesBuyOnlyOnes() {
         MarketItem sellable = withMode(TradeMode.SELL_ONLY);
         MarketItem buyOnly = stoneBricks(TradeMode.BUY_ONLY);
