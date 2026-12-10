@@ -18,6 +18,8 @@ import java.util.Map;
  */
 public final class CommandAlias extends Command {
 
+    private static final long LATE_CHECK_TICKS = 200;
+
     private final PluginCommand target;
 
     private CommandAlias(String label, PluginCommand target) {
@@ -39,7 +41,7 @@ public final class CommandAlias extends Command {
     /**
      * Registers each label for {@code target}. When the label is already mapped, Paper decides whether the
      * existing mapping is kept (the label is skipped) or replaced; both log a warning. A plugin that enables
-     * later can still take the label, so the labels are checked again once the server has finished loading.
+     * later can still take the label, so the labels are checked again once the server has finished loading and a few seconds later.
      */
     public static void registerAll(Plugin plugin, PluginCommand target, List<String> labels) {
         String prefix = plugin.getName().toLowerCase(Locale.ROOT);
@@ -64,20 +66,26 @@ public final class CommandAlias extends Command {
             }
         }
         if (!registered.isEmpty()) {
-            // The first tick runs after every plugin has enabled.
-            plugin.getServer().getScheduler().runTask(plugin, () -> reportLost(plugin, map, prefix, registered));
+            // The first tick runs after every plugin has enabled. Some plugins (eco's) register their commands
+            // a moment after that, so look once more a few seconds in; a label is reported once.
+            Runnable check = () -> reportLost(plugin, map, prefix, registered);
+            plugin.getServer().getScheduler().runTask(plugin, check);
+            plugin.getServer().getScheduler().runTaskLater(plugin, check, LATE_CHECK_TICKS);
         }
     }
 
     // A label another plugin registered after this one no longer reaches the alias.
     private static void reportLost(Plugin plugin, CommandMap map, String prefix, Map<String, CommandAlias> registered) {
-        registered.forEach((label, alias) -> {
+        registered.entrySet().removeIf(entry -> {
+            String label = entry.getKey();
             Command current = map.getCommand(label);
-            if (current != alias) {
+            boolean lost = current != entry.getValue();
+            if (lost) {
                 plugin.getLogger().warning("Command alias /" + label + " was taken"
                         + (current == null ? "" : " by /" + current.getName()) + " after startup; only /"
                         + prefix + ":" + label + " opens this one.");
             }
+            return lost;
         });
     }
 }

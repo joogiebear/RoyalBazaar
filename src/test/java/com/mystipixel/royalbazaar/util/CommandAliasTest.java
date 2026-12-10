@@ -87,5 +87,14 @@ class CommandAliasTest {
         ArgumentCaptor<String> warning = ArgumentCaptor.forClass(String.class);
         verify(logger).warning(warning.capture());
         assertTrue(warning.getValue().contains("/shop") && warning.getValue().contains("/other"));
+
+        // the later check sees the same state and says nothing more; a label taken since then is reported
+        ArgumentCaptor<Runnable> later = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).runTaskLater(eq(plugin), later.capture(), anyLong());
+        later.getValue().run();
+        verify(logger, times(1)).warning(anyString());
+        when(map.getCommand("store")).thenReturn(other);
+        later.getValue().run();
+        verify(logger, times(2)).warning(anyString());
     }
 }
