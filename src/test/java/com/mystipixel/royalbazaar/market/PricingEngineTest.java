@@ -3,6 +3,7 @@ package com.mystipixel.royalbazaar.market;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PricingEngineTest {
@@ -83,5 +84,44 @@ class PricingEngineTest {
         assertEquals(5, PricingEngine.clamp(1, 5, 10), 1e-9);
         assertEquals(10, PricingEngine.clamp(99, 5, 10), 1e-9);
         assertEquals(7, PricingEngine.clamp(7, 5, 10), 1e-9);
+    }
+
+    @Test
+    void effectiveSpreadIsUnchangedWithoutADiscount() {
+        for (double modifier : new double[]{1.0, 1.5, 20.0, Double.NaN, Double.POSITIVE_INFINITY}) {
+            assertEquals(0.05, PricingEngine.effectiveSpread(0.05, 0.025, modifier), "modifier " + modifier);
+        }
+    }
+
+    @Test
+    void effectiveSpreadNeverDropsBelowTheMinimum() {
+        assertEquals(0.04, PricingEngine.effectiveSpread(0.05, 0.025, 0.8), 1e-12);
+        assertEquals(0.025, PricingEngine.effectiveSpread(0.05, 0.025, 0.5), 1e-12);
+        for (double modifier : new double[]{0.3, 0.05, 0, -1, Double.NEGATIVE_INFINITY}) {
+            double spread = PricingEngine.effectiveSpread(0.05, 0.025, modifier);
+            assertEquals(0.025, spread, "modifier " + modifier);
+            assertTrue(spread > 0);
+        }
+    }
+
+    @Test
+    void marketItemKeepsItsOwnCurveWithoutADiscount() {
+        MarketItem plain = new MarketItem("x", "c", null, "", 100, 0.05, 1000, 0.01, 1, 1000, TradeMode.BOTH);
+        assertSame(plain.curve(), plain.curveFor(0.5), "no minimum set: a perk can't touch the spread");
+        MarketItem mayor = new MarketItem("x", "c", null, "", 100, 0.05, 0.025, 1000, 0.01, 1, 1000, TradeMode.BOTH);
+        assertSame(mayor.curve(), mayor.curveFor(1.0));
+        assertEquals(0.025, mayor.curveFor(0.1).spread());
+        assertEquals(0.04, mayor.curveFor(0.8).spread(), 1e-12);
+        assertEquals(mayor.curve().floor(), mayor.curveFor(0.5).floor());
+        assertEquals(mayor.curve().ceiling(), mayor.curveFor(0.5).ceiling());
+    }
+
+    @Test
+    void discountedRoundTripStillLoses() {
+        MarketItem mayor = new MarketItem("x", "c", null, "", 100, 0.05, 0.025, 1000, 0.01, 1, 1000, TradeMode.BOTH);
+        Curve curve = mayor.curveFor(0.5);
+        double paid = PricingEngine.buyCost(curve, 100, 64);
+        double back = PricingEngine.sellProceeds(curve, PricingEngine.midAfterBuy(curve, 100, 64), 64);
+        assertTrue(back < paid, "the lowest spread still costs something on a round trip");
     }
 }

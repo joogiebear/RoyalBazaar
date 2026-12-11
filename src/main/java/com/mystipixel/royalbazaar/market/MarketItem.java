@@ -14,6 +14,7 @@ public final class MarketItem {
     private final String displayName;   // optional override; empty = use the item's own name
     private final double basePrice;
     private final double spread;        // fraction, e.g. 0.05 == 5%
+    private final double minSpread;     // lowest spread a mayor perk may bring it to; the EcoShop guard holds down to it
     private final double elasticity;    // "E": units to move the price by a factor of e
     private final double reversionRate; // per tick, 0..1
     private final double floor;         // absolute = basePrice * floor_pct
@@ -45,12 +46,20 @@ public final class MarketItem {
     public MarketItem(String id, String categoryId, String groupId, String displayName, double basePrice,
                       double spread, double elasticity, double reversionRate, double floor, double ceiling,
                       TradeMode tradeMode) {
+        this(id, categoryId, groupId, displayName, basePrice, spread, spread, elasticity, reversionRate, floor,
+                ceiling, tradeMode);
+    }
+
+    public MarketItem(String id, String categoryId, String groupId, String displayName, double basePrice,
+                      double spread, double minSpread, double elasticity, double reversionRate, double floor,
+                      double ceiling, TradeMode tradeMode) {
         this.id = id;
         this.categoryId = categoryId;
         this.groupId = groupId;
         this.displayName = displayName;
         this.basePrice = basePrice;
         this.spread = spread;
+        this.minSpread = minSpread >= 0 && minSpread < spread ? minSpread : spread;
         this.elasticity = elasticity;
         this.reversionRate = reversionRate;
         this.floor = floor;
@@ -110,6 +119,12 @@ public final class MarketItem {
     public String displayName() { return displayName; }
     public double basePrice() { return basePrice; }
     public double spread() { return spread; }
+    public double minSpread() { return minSpread; }
+
+    /** The curve a player with this mayor {@code modifier} trades on; {@link #curve()} itself at 1.0. */
+    public Curve curveFor(double modifier) {
+        return curve.withSpread(PricingEngine.effectiveSpread(spread, minSpread, modifier));
+    }
     public double elasticity() { return elasticity; }
     public double reversionRate() { return reversionRate; }
     public double floor() { return floor; }

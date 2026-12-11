@@ -11,6 +11,11 @@ public record Curve(String id, double basePrice, double spread, double elasticit
         return PricingEngine.clamp(mid, floor, ceiling);
     }
 
+    /** The same curve priced at another spread; {@code this} when the spread is unchanged. */
+    public Curve withSpread(double other) {
+        return other == spread ? this : new Curve(id, basePrice, other, elasticity, reversionRate, floor, ceiling);
+    }
+
     public double startingMid() {
         return clamp(basePrice);
     }

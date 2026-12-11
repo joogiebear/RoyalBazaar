@@ -16,6 +16,7 @@ import com.mystipixel.royalbazaar.hooks.BazaarPlaceholderExpansion;
 import com.mystipixel.royalbazaar.hooks.EconGuardHook;
 import com.mystipixel.royalbazaar.hooks.EcoHook;
 import com.mystipixel.royalbazaar.hooks.EcoShopHook;
+import com.mystipixel.royalbazaar.hooks.RoyalMayorsBridge;
 import com.mystipixel.royalbazaar.hooks.VaultHook;
 import com.mystipixel.royalbazaar.market.MarketItem;
 import com.mystipixel.royalbazaar.market.MarketManager;
@@ -101,6 +102,11 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
                     : "; this EconGuard predates the pre-trade veto, so nothing is blocked."));
         }
 
+        if (RoyalMayorsBridge.installed()) {
+            getLogger().info("RoyalMayors detected: mayor perks can lower a player's spread to "
+                    + config.minSpreadMultiplier() + " of the configured one (trading.min-spread-multiplier).");
+        }
+
         this.ecoShop = new EcoShopHook(getDataFolder().getParentFile(), getLogger());
         this.market = new MarketManager(getLogger());
         market.load(config.loadCategories(), config.emaAlpha(), ecoShop);
@@ -143,7 +149,9 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         this.engine = new MarketEngine(database, engineSettings(), getLogger(),
                 rows -> mainQueue.execute(() -> prices.acceptAll(rows)),
                 stats -> mainQueue.execute(() -> applyStats(stats)));
-        this.service = new BazaarService(market, database, db, prices, vault, eco, guard, config, messages, getLogger());
+        RoyalMayorsBridge mayors = new RoyalMayorsBridge(getLogger());
+        this.service = new BazaarService(market, database, db, prices, vault, eco, guard, config, messages, getLogger(),
+                player -> mayors.multiplier(player, RoyalMayorsBridge.SPREAD_KEY));
         this.menus = new MenuManager(this);
         itemNames.reload(new File(getDataFolder(), "lang"), getLogger());
         this.gui = new GuiManager(menus, market, service, eco, itemNames, messages);

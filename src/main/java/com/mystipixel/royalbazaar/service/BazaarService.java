@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
+import java.util.function.ToDoubleFunction;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -51,6 +52,8 @@ public final class BazaarService {
     private final PluginConfig config;
     private final MessageManager messages;
     private final Logger logger;
+    // RoyalMayors' bazaar_spread multiplier for a player, 1.0 without it; read on the main thread only
+    private final ToDoubleFunction<UUID> spreadModifier;
     // one trade (or sell-all run) per player at a time, so a double click can't spend the same quote twice
     private final BusyGuard<UUID> busy = new BusyGuard<>();
     private volatile boolean closed;
@@ -58,6 +61,12 @@ public final class BazaarService {
     public BazaarService(MarketManager market, BazaarDatabase database, DbExecutor db, PriceRefresher prices,
                          VaultHook vault, EcoHook eco, EconGuardHook guard, PluginConfig config,
                          MessageManager messages, Logger logger) {
+        this(market, database, db, prices, vault, eco, guard, config, messages, logger, player -> 1.0);
+    }
+
+    public BazaarService(MarketManager market, BazaarDatabase database, DbExecutor db, PriceRefresher prices,
+                         VaultHook vault, EcoHook eco, EconGuardHook guard, PluginConfig config,
+                         MessageManager messages, Logger logger, ToDoubleFunction<UUID> spreadModifier) {
         this.market = market;
         this.database = database;
         this.db = db;
@@ -68,6 +77,7 @@ public final class BazaarService {
         this.config = config;
         this.messages = messages;
         this.logger = logger;
+        this.spreadModifier = spreadModifier;
     }
 
     public PluginConfig config() {
@@ -97,6 +107,18 @@ public final class BazaarService {
                 ? messages.get("trade.reasons.buy-disabled", "This item can't be bought here, only sold.")
                 : messages.get("trade.reasons.sell-disabled", "This item can't be sold here, only bought.");
         return TradeResult.fail(TradeResult.Status.DISABLED, side, item.id(), reason);
+    }
+
+    /**
+     * The curve {@code player} trades {@code item} on: the item's own, with the spread a mayor perk gives
+     * them. Main thread; the trade carries this curve to the database thread, so the multiplier is the one
+     * read when the trade was quoted. Without RoyalMayors this is {@code item.curve()} itself.
+     */
+    private Curve curveFor(MarketItem item, Player player) {
+        if (player == null) {
+            return item.curve();
+        }
+        return item.curveFor(spreadModifier.applyAsDouble(player.getUniqueId()));
     }
 
     /** Shown in place of a price for a direction the item can't be traded in. */
@@ -269,7 +291,9 @@ public final class BazaarService {
                     messages.get("trade.reasons.unavailable", "This item is currently unavailable."));
         }
 
-        double cost = PricingEngine.buyCost(item, amount) * terms.markup();
+        Curve curve = curveFor(item, player);
+        double quoted = item.mid();
+        double cost = PricingEngine.buyCost(curve, quoted, amount) * terms.markup();
         // relative slack so a caller passing back the exact figure it quoted isn't refused over rounding
         // written as a negated <= so a maxCost that is not a number refuses the buy instead of lifting the cap
         if (!(cost <= terms.maxCost() * (1 + 1e-9))) {
@@ -307,14 +331,12 @@ public final class BazaarService {
                     messages.get("trade.reasons.inventory-full", "Inventory full."));
         }
 
-        double charge = fill == amount ? cost : PricingEngine.buyCost(item, fill) * terms.markup();
+        double charge = fill == amount ? cost : PricingEngine.buyCost(curve, quoted, fill) * terms.markup();
         if (!vault.withdraw(player, charge)) {
             return failed(TradeResult.Status.INSUFFICIENT_FUNDS, TradeSide.BUY, itemId,
                     messages.get("trade.reasons.payment-failed", "Payment failed."));
         }
 
-        Curve curve = item.curve();
-        double quoted = item.mid();
         long qty = fill;
         UUID buyer = player.getUniqueId();
         return db.submit("buy " + itemId, () -> database.trade(curve, TradeSide.BUY, qty, quoted, buyer, charge))
@@ -485,7 +507,9 @@ public final class BazaarService {
                     messages.get("trade.reasons.none-to-sell", "You have none to sell."));
         }
         long fill = Math.min(amount, held); // amount == Long.MAX_VALUE for "sell all"
-        double proceeds = PricingEngine.sellProceeds(item, fill);
+        Curve curve = curveFor(item, player);
+        double quoted = item.mid();
+        double proceeds = PricingEngine.sellProceeds(curve, quoted, fill);
 
         if (!guard.allow(player, TradeSide.SELL, itemId, fill, proceeds)) {
             return failed(TradeResult.Status.REJECTED_BY_GUARD, TradeSide.SELL, itemId,
@@ -502,8 +526,6 @@ public final class BazaarService {
         }
         player.getInventory().setStorageContents(reserved);
 
-        Curve curve = item.curve();
-        double quoted = item.mid();
         UUID seller = player.getUniqueId();
         return db.submit("sell " + itemId, () -> database.trade(curve, TradeSide.SELL, fill, quoted, seller, proceeds))
                 .handleAsync((outcome, failure) -> outcome, db.mainThread())
@@ -675,11 +697,12 @@ public final class BazaarService {
             return 0;
         }
         double balance = vault.balance(player);
+        Curve curve = curveFor(item, player);
         long low = 0;
         long high = capacity;
         while (low < high) {
             long mid = low + (high - low + 1) / 2;
-            if (PricingEngine.buyCost(item, mid) <= balance) {
+            if (PricingEngine.buyCost(curve, item.mid(), mid) <= balance) {
                 low = mid;
             } else {
                 high = mid - 1;
@@ -763,13 +786,16 @@ public final class BazaarService {
         boolean buyable = item.tradeMode().allows(TradeSide.BUY);
         boolean sellable = item.tradeMode().allows(TradeSide.SELL);
         String unavailable = unavailablePrice();
-        p.put("rbazaar_buy_price", buyable ? vault.formatPrice(PricingEngine.buyPrice(item)) : unavailable);
-        p.put("rbazaar_sell_price", sellable ? vault.formatPrice(PricingEngine.sellPrice(item)) : unavailable);
-        p.put("rbazaar_spread_pct", String.format("%.1f", item.spread() * 100));
-        p.put("rbazaar_buy_cost_1", buyable ? vault.formatPrice(PricingEngine.buyCost(item, 1)) : unavailable);
-        p.put("rbazaar_buy_cost_64", buyable ? vault.formatPrice(PricingEngine.buyCost(item, 64)) : unavailable);
-        p.put("rbazaar_sell_value_1", sellable ? vault.formatPrice(PricingEngine.sellProceeds(item, 1)) : unavailable);
-        p.put("rbazaar_sell_value_64", sellable ? vault.formatPrice(PricingEngine.sellProceeds(item, 64)) : unavailable);
+        // the viewer's own prices, mayor perk included, so the menu shows what a trade will charge
+        Curve curve = curveFor(item, viewer);
+        double mid = item.mid();
+        p.put("rbazaar_buy_price", buyable ? vault.formatPrice(PricingEngine.buyPrice(curve, mid)) : unavailable);
+        p.put("rbazaar_sell_price", sellable ? vault.formatPrice(PricingEngine.sellPrice(curve, mid)) : unavailable);
+        p.put("rbazaar_spread_pct", String.format("%.1f", curve.spread() * 100));
+        p.put("rbazaar_buy_cost_1", buyable ? vault.formatPrice(PricingEngine.buyCost(curve, mid, 1)) : unavailable);
+        p.put("rbazaar_buy_cost_64", buyable ? vault.formatPrice(PricingEngine.buyCost(curve, mid, 64)) : unavailable);
+        p.put("rbazaar_sell_value_1", sellable ? vault.formatPrice(PricingEngine.sellProceeds(curve, mid, 1)) : unavailable);
+        p.put("rbazaar_sell_value_64", sellable ? vault.formatPrice(PricingEngine.sellProceeds(curve, mid, 64)) : unavailable);
         p.put("rbazaar_trade_mode", tradeModeLabel(item.tradeMode()));
         p.put("rbazaar_volume_24h", String.valueOf(item.volume().bought24h() + item.volume().sold24h()));
         p.put("rbazaar_change_24h", changePct(item));
@@ -783,7 +809,7 @@ public final class BazaarService {
             int held = eco.countHeld(viewer, item.id());
             p.put("rbazaar_held_amount", String.valueOf(held));
             p.put("rbazaar_sell_value_all", sellable
-                    ? vault.formatPrice(PricingEngine.sellProceeds(item, Math.max(1, held))) : unavailable);
+                    ? vault.formatPrice(PricingEngine.sellProceeds(curve, mid, Math.max(1, held))) : unavailable);
         }
 
         // breadcrumb placeholders for product and buy menu titles
