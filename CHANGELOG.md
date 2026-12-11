@@ -1,3 +1,8 @@
+## 2026.50.4 - 2026-12-11
+
+### Features
+- let RoyalMayors perks lower a player's spread (`429a4de`)
+
 ## 2026.50.3 - 2026-12-10
 
 ### Features
