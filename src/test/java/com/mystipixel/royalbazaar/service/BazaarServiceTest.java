@@ -452,6 +452,60 @@ class BazaarServiceTest {
         verify(vault).withdraw(player, quote);
     }
 
+    // an item whose spread a mayor perk may halve, and a service that reads the given perk
+    private MarketItem mayorItem() {
+        MarketItem fresh = new MarketItem(item.id(), "test", null, "Custom item",
+                100, 0.05, 0.025, 1000, 0.01, 1, 1000, TradeMode.BOTH);
+        when(market.get(item.id())).thenReturn(fresh);
+        return fresh;
+    }
+
+    private BazaarService withModifier(double modifier) {
+        return new BazaarService(market, database, db, new PriceRefresher(market, database, db), vault, eco,
+                guard, config, messages, LOG, id -> modifier);
+    }
+
+    @Test
+    void mayorPerkLowersTheBuyChargeDownToTheMinimumSpread() throws SQLException {
+        readyToBuy(TradeMode.BOTH);
+        MarketItem mayor = mayorItem();
+        double plain = PricingEngine.buyCost(mayor, 10);
+        double lowest = PricingEngine.buyCost(mayor.curve().withSpread(0.025), 100, 10);
+        double midAfter = PricingEngine.midAfterBuy(mayor, 10);
+        // 0.1 asks for more than the minimum allows, so it lands on half the spread
+        TradeResult result = await(withModifier(0.1).buy(player, item.id(), 10,
+                new BazaarService.BuyTerms(1.0, plain, true)));
+        assertTrue(result.ok());
+        assertEquals(lowest, result.total(), 1e-9);
+        assertTrue(lowest < plain);
+        verify(vault).withdraw(player, lowest);
+        assertEquals(midAfter, storedMid(item.id()), 1e-9, "the perk changes the charge, not the market move");
+    }
+
+    @Test
+    void mayorPerkRaisesSaleProceeds() {
+        MarketItem mayor = mayorItem();
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        double plain = PricingEngine.sellProceeds(mayor, 8);
+        double discounted = PricingEngine.sellProceeds(mayor.curveFor(0.8), 100, 8);
+        TradeResult result = await(withModifier(0.8).sell(player, item.id(), 8));
+        assertTrue(result.ok());
+        assertEquals(discounted, result.total(), 1e-9);
+        assertTrue(discounted > plain);
+        verify(vault).deposit(player, discounted);
+    }
+
+    @Test
+    void noPerkChargesExactlyThePlainPrice() {
+        readyToBuy(TradeMode.BOTH);
+        MarketItem mayor = mayorItem();
+        double plain = PricingEngine.buyCost(mayor, 10);
+        TradeResult result = await(withModifier(1.0).buy(player, item.id(), 10));
+        assertTrue(result.ok());
+        assertEquals(plain, result.total());
+        verify(vault).withdraw(player, plain);
+    }
+
     @Test
     void markupRaisesTheChargeButNotTheMarketMove() throws SQLException {
         MarketItem buyable = readyToBuy(TradeMode.BOTH);

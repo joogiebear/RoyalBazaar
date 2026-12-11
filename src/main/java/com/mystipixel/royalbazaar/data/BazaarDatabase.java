@@ -328,7 +328,8 @@ public final class BazaarDatabase {
     /**
      * Applies a trade's market impact and logs it, priced from the row as it is now. The caller has already
      * moved the money or items at {@code quotedMid}; the trade is refused when the price has since moved by
-     * more than half the spread, which keeps a stale quote from ever beating the spread.
+     * more than half the spread, which keeps a stale quote from ever beating the spread. {@code curve} is the
+     * one the trade was quoted on, so its spread is the player's own after any mayor perk.
      */
     public TradeOutcome trade(Curve curve, TradeSide side, long qty, double quotedMid, UUID player, double total)
             throws SQLException {

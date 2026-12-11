@@ -99,7 +99,7 @@ formula edge case can send a price to 0 or ∞.
 |---|---|
 | **Server** | Paper 26.2 or newer (Java 25) |
 | **Required** | Vault **and an economy provider** (EssentialsX, CMI, an EcoBits currency with `vault: true`, …) |
-| **Optional** | eco (for `ecoitems:` items), EcoShop (for price anchoring), EconGuard, PlaceholderAPI |
+| **Optional** | eco (for `ecoitems:` items), EcoShop (for price anchoring), EconGuard, PlaceholderAPI, RoyalMayors |
 
 Runs without the eco suite — you just lose custom items and EcoShop anchoring.
 
@@ -275,6 +275,17 @@ If EcoShop's prices leave an item no such range inside its floor and ceiling, th
 the item and the conflicting prices. `trading.npc-arbitrage-conflict: keep` (the default) still lists
 it with its configured floor and ceiling, unguarded; `skip` leaves it out of the bazaar until fixed.
 
+### Mayor spread discounts (RoyalMayors)
+
+With RoyalMayors installed, a mayor perk can lower a player's spread. `trading.min-spread-multiplier`
+(default `0.5`) is how far: a 5% spread can drop to 2.5% at most, never to 0. Values of 0 or less fall
+back to 0.5; `1.0` turns the discount off.
+
+The EcoShop guard is worked out for that lowest spread, so it still holds for a player with the full
+discount. That narrows the floor and ceiling of guarded items a little compared with no RoyalMayors.
+Without RoyalMayors the setting is ignored and prices are exactly as before. Menus and trades use the
+player's own spread; the API quotes and `%royalbazaar_buy/sell_*%` placeholders show the plain one.
+
 > **Tuning note:** anchoring `base_price` to EcoShop's *buy* value puts the item at the **top** of its
 > range, so the mid can then barely rise. If you want movement both ways, anchor the base nearer
 > the midpoint of EcoShop's buy/sell.
@@ -442,6 +453,7 @@ engine:
   prices, runs a player's buys, sells and sell-alls through the menus' own path, and runs the admin
   actions with the command's checks and messages; a registered `api.BazaarMenu` draws `/bazaar` and
   `/bazaar admin` in place of the Bazaar's menus. All through Bukkit's `ServicesManager`.
+- **RoyalMayors** — mayor perks can lower a player's spread (see "Mayor spread discounts").
 - **PlaceholderAPI** — `%royalbazaar_buy_<itemId>%`, `%royalbazaar_sell_<itemId>%`,
   `%royalbazaar_mid_<itemId>%`. Item ids keep their namespace.
 

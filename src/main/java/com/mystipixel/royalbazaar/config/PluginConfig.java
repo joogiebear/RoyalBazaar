@@ -1,5 +1,6 @@
 package com.mystipixel.royalbazaar.config;
 
+import com.mystipixel.royalbazaar.hooks.RoyalMayorsBridge;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -20,6 +21,8 @@ import java.util.logging.Level;
 public final class PluginConfig {
 
     private static final String[] DEFAULT_CATEGORIES = {"farming.yml", "mining.yml", "combat.yml", "oddities.yml", "woods_fishes.yml"};
+
+    static final double DEFAULT_MIN_SPREAD = 0.5;
 
     private final JavaPlugin plugin;
 
@@ -89,6 +92,29 @@ public final class PluginConfig {
         return plugin.getConfig().getString("trading.npc-arbitrage-conflict", "keep").trim().toLowerCase(Locale.ROOT);
     }
 
+    /**
+     * {@code trading.min-spread-multiplier}: the lowest a RoyalMayors perk may cut a spread to, as a fraction
+     * of it. In (0, 1]; zero, negative or unreadable falls back to 0.5 and above 1 to 1 (ConfigValidator warns).
+     */
+    public double minSpreadMultiplier() {
+        return minSpreadMultiplier(plugin.getConfig().getDouble("trading.min-spread-multiplier", DEFAULT_MIN_SPREAD));
+    }
+
+    static double minSpreadMultiplier(double raw) {
+        if (!(raw > 0)) {
+            return DEFAULT_MIN_SPREAD;
+        }
+        return Math.min(raw, 1.0);
+    }
+
+    /**
+     * The multiplier categories are loaded with. Without RoyalMayors no perk can cut a spread, so this is 1
+     * and the EcoShop guard stays exactly as configured; with it, the guard is built for the lowest spread.
+     */
+    public double guardSpreadMultiplier() {
+        return RoyalMayorsBridge.installed() ? minSpreadMultiplier() : 1.0;
+    }
+
     /** Largest quantity one buy may request. 0 or less means no limit. */
     public long maxOrder() {
         return plugin.getConfig().getLong("trading.max-order", 2304L);
@@ -122,11 +148,12 @@ public final class PluginConfig {
             plugin.getLogger().warning("No categories/ folder found.");
             return out;
         }
+        double minSpreadMultiplier = guardSpreadMultiplier();
         for (File file : files) {
             String id = file.getName().substring(0, file.getName().length() - 4);
             YamlConfiguration cfg = YamlConfiguration.loadConfiguration(file);
             out.add(CategoryConfig.load(id, cfg, plugin.getLogger(), npcArbitrageGuard(),
-                    skipNpcArbitrageConflicts()));
+                    skipNpcArbitrageConflicts(), minSpreadMultiplier));
         }
         out.sort((a, b) -> Integer.compare(a.slot(), b.slot()));
         return out;

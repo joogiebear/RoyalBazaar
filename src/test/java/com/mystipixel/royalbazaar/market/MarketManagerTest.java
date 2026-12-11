@@ -223,6 +223,37 @@ class MarketManagerTest {
         assertEquals(800, unguarded.ceiling());
     }
 
+    @Test
+    void npcGuardHoldsAtTheLowestMayorSpread() throws Exception {
+        EcoShopHook shop = shop("minecraft:iron_ingot", 100.0, 60.0);
+        YamlConfiguration cfg = new YamlConfiguration();
+        cfg.loadFromString(IRON);
+        MarketItem item = CategoryConfig.load("mining", cfg, LOG, true, false, 0.5).buildItems(shop).getFirst();
+        assertEquals(0.04, item.spread());
+        assertEquals(0.02, item.minSpread(), 1e-12);
+        assertEquals(60 / 1.01, item.floor(), 1e-9);
+        assertEquals(100 / 0.99, item.ceiling(), 1e-9);
+        Curve cheapest = item.curveFor(0.05);
+        assertEquals(0.02, cheapest.spread(), 1e-12, "clamped to the minimum");
+        for (long qty : new long[]{1, 64, 10_000}) {
+            assertTrue(PricingEngine.buyCost(cheapest, item.floor(), qty) >= 60 * qty - 1e-7);
+            assertTrue(PricingEngine.sellProceeds(cheapest, item.ceiling(), qty) <= 100 * qty + 1e-7);
+        }
+    }
+
+    @Test
+    void minSpreadMultiplierOfOneKeepsTheGuardAsBefore() throws Exception {
+        EcoShopHook shop = shop("minecraft:iron_ingot", 100.0, 60.0);
+        YamlConfiguration cfg = new YamlConfiguration();
+        cfg.loadFromString(IRON);
+        MarketItem before = category("mining", IRON, true).buildItems(shop).getFirst();
+        MarketItem after = CategoryConfig.load("mining", cfg, LOG, true, false, 1.0).buildItems(shop).getFirst();
+        assertEquals(before.floor(), after.floor());
+        assertEquals(before.ceiling(), after.ceiling());
+        assertEquals(after.spread(), after.minSpread());
+        assertSame(after.curve(), after.curveFor(0.5), "no discount when the multiplier is 1");
+    }
+
     @ParameterizedTest
     @ValueSource(doubles = {0, -5})
     void nonPositiveNpcPricesAreIgnored(double price) throws Exception {

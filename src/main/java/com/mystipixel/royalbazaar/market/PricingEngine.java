@@ -20,6 +20,26 @@ public final class PricingEngine {
         return i.mid() * (1.0 - i.spread() / 2.0);
     }
 
+    public static double buyPrice(Curve c, double mid) {
+        return mid * (1.0 + c.spread() / 2.0);
+    }
+
+    public static double sellPrice(Curve c, double mid) {
+        return mid * (1.0 - c.spread() / 2.0);
+    }
+
+    /**
+     * The spread after a mayor's {@code modifier}: {@code spread × modifier}, never above {@code spread} and
+     * never below {@code minSpread}, the spread the EcoShop guard was built for. A modifier of 1 or more, or
+     * one that isn't a number, leaves {@code spread} exactly as it is.
+     */
+    public static double effectiveSpread(double spread, double minSpread, double modifier) {
+        if (!(modifier < 1.0)) {
+            return spread;
+        }
+        return Math.max(minSpread, Math.min(spread, spread * modifier));
+    }
+
     /** Total cost to buy {@code q} units at the current mid, including the buy-side spread. */
     public static double buyCost(MarketItem i, long q) {
         return buyCost(i.curve(), i.mid(), q);

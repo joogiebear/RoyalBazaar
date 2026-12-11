@@ -52,10 +52,12 @@ public final class CategoryConfig {
     private final Logger logger;
     private final boolean npcArbitrageGuard;
     private final boolean skipNpcConflicts;
+    // in (0, 1]: how far a mayor perk may cut the spread; 1 means it can't
+    private final double minSpreadMultiplier;
 
     private CategoryConfig(String id, String displayName, String icon, int slot, List<String> aliases,
                            Defaults defaults, List<Group> groups, ConfigurationSection itemsSection, Logger logger,
-                           boolean npcArbitrageGuard, boolean skipNpcConflicts) {
+                           boolean npcArbitrageGuard, boolean skipNpcConflicts, double minSpreadMultiplier) {
         this.id = id;
         this.displayName = displayName;
         this.icon = icon;
@@ -67,10 +69,21 @@ public final class CategoryConfig {
         this.logger = logger;
         this.npcArbitrageGuard = npcArbitrageGuard;
         this.skipNpcConflicts = skipNpcConflicts;
+        this.minSpreadMultiplier = minSpreadMultiplier > 0 && minSpreadMultiplier < 1 ? minSpreadMultiplier : 1.0;
     }
 
     public static CategoryConfig load(String id, ConfigurationSection root, Logger logger,
                                       boolean npcArbitrageGuard, boolean skipNpcConflicts) {
+        return load(id, root, logger, npcArbitrageGuard, skipNpcConflicts, 1.0);
+    }
+
+    /**
+     * {@code minSpreadMultiplier} is the lowest a mayor perk may cut each item's spread to, as a fraction of
+     * it; the EcoShop guard is built for that lowest spread. 1.0 leaves spreads and the guard as configured.
+     */
+    public static CategoryConfig load(String id, ConfigurationSection root, Logger logger,
+                                      boolean npcArbitrageGuard, boolean skipNpcConflicts,
+                                      double minSpreadMultiplier) {
         String display = root.getString("name", id);
         String icon = root.getString("icon", "minecraft:chest");
         int slot = root.getInt("slot", 0);
@@ -81,7 +94,8 @@ public final class CategoryConfig {
         Defaults defaults = Defaults.from(root.getConfigurationSection("defaults"));
         return new CategoryConfig(id, display, icon, slot, aliases, defaults,
                 loadGroups(root.getConfigurationSection("groups")),
-                root.getConfigurationSection("items"), logger, npcArbitrageGuard, skipNpcConflicts);
+                root.getConfigurationSection("items"), logger, npcArbitrageGuard, skipNpcConflicts,
+                minSpreadMultiplier);
     }
 
     // declared order wins; ties keep config order
@@ -181,8 +195,10 @@ public final class CategoryConfig {
             double spread = is.getDouble("spread", defaults.spread());
             double elasticity = is.getDouble("elasticity", defaults.elasticity());
             double reversion = is.getDouble("reversion_rate", defaults.reversionRate());
+            // the guard must hold at the lowest spread a mayor perk can give, not just the configured one
+            double minSpread = minSpread(spread, minSpreadMultiplier);
             if (npcArbitrageGuard) {
-                double[] bracketed = bracket(shop, itemId, spread, floor, ceiling, tradeMode, key);
+                double[] bracketed = bracket(shop, itemId, minSpread, floor, ceiling, tradeMode, key);
                 if (bracketed == null) {
                     continue; // bracket already logged
                 }
@@ -202,6 +218,7 @@ public final class CategoryConfig {
                     is.getString("display", ""),
                     base,
                     spread,
+                    minSpread,
                     elasticity,
                     reversion,
                     floor,
@@ -214,8 +231,9 @@ public final class CategoryConfig {
     }
 
     // narrow [floor, ceiling] so mid·(1+spread/2) >= NPC sell and mid·(1-spread/2) <= NPC buy at every mid.
-    // Each EcoShop price bounds only its own side, and only when players can trade that side here.
-    // Returns null when the item should not be listed.
+    // spread is the item's lowest (see minSpread): a wider spread only raises the buy price and lowers the
+    // sell price, so the bracket holds for every spread a player can get. Each EcoShop price bounds only its
+    // own side, and only when players can trade that side here. Returns null when the item should not be listed.
     private double[] bracket(EcoShopHook shop, String itemId, double spread, double floor, double ceiling,
                              TradeMode tradeMode, String key) {
         if (spread < 0 || spread >= 1 || !(floor < ceiling)) {
@@ -230,8 +248,11 @@ public final class CategoryConfig {
         }
 
         String where = "[category " + id + "] item '" + key + "' (" + itemId + "): ";
-        String why = "EcoShop's prices (buy " + fmt(npcBuy) + ", sell " + fmt(npcSell) + ") and spread "
-                + fmt(spread) + " need the mid between " + fmt(bounds[0]) + " and " + fmt(bounds[1])
+        String spreadText = minSpreadMultiplier < 1
+                ? "lowest spread " + fmt(spread) + " (trading.min-spread-multiplier " + fmt(minSpreadMultiplier) + ")"
+                : "spread " + fmt(spread);
+        String why = "EcoShop's prices (buy " + fmt(npcBuy) + ", sell " + fmt(npcSell) + ") and " + spreadText
+                + " need the mid between " + fmt(bounds[0]) + " and " + fmt(bounds[1])
                 + ", which leaves no arbitrage-free range inside floor " + fmt(floor) + " and ceiling "
                 + fmt(ceiling) + ".";
         if (skipNpcConflicts) {
@@ -250,6 +271,11 @@ public final class CategoryConfig {
                 + " so players can " + String.join(", or ", open) + " at a profit. Fix the EcoShop entry or"
                 + " the item's floor/ceiling, or set trading.npc-arbitrage-conflict: skip to unlist it.");
         return new double[]{floor, ceiling};
+    }
+
+    // the spread a full mayor discount leaves; exactly spread when the multiplier is 1
+    static double minSpread(double spread, double minSpreadMultiplier) {
+        return minSpreadMultiplier < 1 ? spread * minSpreadMultiplier : spread;
     }
 
     // {lowest, highest} mid at which the bazaar's prices stay inside EcoShop's; a null price leaves that side alone
