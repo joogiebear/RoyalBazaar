@@ -107,11 +107,35 @@ public final class BazaarDatabase {
         try {
             this.db = new TxRunner(pool, TRANSACTION_ATTEMPTS);
             migrate();
+            if (type == Type.SQLITE) {
+                compact();
+            }
         } catch (SQLException | RuntimeException e) {
             pool.close();
             throw e;
         }
         logger.info("Connected to " + type + " storage.");
+    }
+
+    // SQLite keeps the pages that pruned history and trades free, so the file never shrinks by itself: after a
+    // shorter history-retention-days it stays as large as it ever was. Rewritten at start, before anything else
+    // uses it, once at least a quarter of it is free.
+    private void compact() throws SQLException {
+        try (Connection c = pool.getConnection(); Statement st = c.createStatement()) {
+            long pages = pragma(st, "page_count");
+            long free = pragma(st, "freelist_count");
+            if (free == 0 || free * 4 < pages) {
+                return;
+            }
+            st.executeUpdate("VACUUM");
+            logger.info("Compacted the SQLite database: " + free * 100 / pages + "% of it was free space.");
+        }
+    }
+
+    private static long pragma(Statement st, String name) throws SQLException {
+        try (ResultSet rs = st.executeQuery("PRAGMA " + name)) {
+            return rs.next() ? rs.getLong(1) : 0;
+        }
     }
 
     private void registerDriver(String driverClass) {
