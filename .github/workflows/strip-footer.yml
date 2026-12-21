@@ -65,7 +65,7 @@ jobs:
             };
             const fix = async (what, item, update) => {
               if (!item || !item.body || item.user?.login !== me) return;
-              const before = tidy(item.body.replace(/\r\n/g, '\n').split('\n'));
+              const before = item.body.replace(/\r\n/g, '\n').trimEnd();
               const after = clean(item.body);
               if (after === before || after.trim() === '') return;
               try {
