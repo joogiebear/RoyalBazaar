@@ -1,3 +1,13 @@
+## 2026.52.0 - 2026-12-22
+
+### Fixes
+- keep starting when the SQLite compaction fails, and truncate the WAL after it (`58b906f`)
+- compact the SQLite database once pruned history leaves it mostly empty (`b6fcbd6`)
+
+### Other
+- Footer cleanup also drops a leftover separator line (#60) (`61898a9`)
+- Strip tool attribution footers from PRs and comments (#59) (`69b019c`)
+
 ## 2026.50.4 - 2026-12-11
 
 ### Features
