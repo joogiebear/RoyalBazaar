@@ -79,6 +79,9 @@ class SqliteDatabaseTest extends DatabaseScenarios {
         assertTrue(pruned[1] * 4 >= pruned[0], "the prune left most of the file free");
 
         a = open();
+        java.nio.file.Path wal = dataFolder.resolve("shared.db-wal");
+        assertTrue(!java.nio.file.Files.exists(wal) || java.nio.file.Files.size(wal) == 0,
+                "the rebuilt copy does not stay behind in the WAL file");
         b = open();
         long[] compacted = pages(url);
         assertEquals(0, compacted[1]);

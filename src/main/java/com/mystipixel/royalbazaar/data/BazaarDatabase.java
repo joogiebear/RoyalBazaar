@@ -119,8 +119,9 @@ public final class BazaarDatabase {
 
     // SQLite keeps the pages that pruned history and trades free, so the file never shrinks by itself: after a
     // shorter history-retention-days it stays as large as it ever was. Rewritten at start, before anything else
-    // uses it, once at least a quarter of it is free.
-    private void compact() throws SQLException {
+    // uses it, once at least a quarter of it is free. Optional: a failure (disk full, read-only folder, another
+    // server holding the file) is logged and start-up goes on.
+    private void compact() {
         try (Connection c = pool.getConnection(); Statement st = c.createStatement()) {
             long pages = pragma(st, "page_count");
             long free = pragma(st, "freelist_count");
@@ -128,7 +129,12 @@ public final class BazaarDatabase {
                 return;
             }
             st.executeUpdate("VACUUM");
+            // in WAL mode the rebuilt file lands in bazaar.db-wal, which keeps its size until truncated
+            st.execute("PRAGMA wal_checkpoint(TRUNCATE)");
             logger.info("Compacted the SQLite database: " + free * 100 / pages + "% of it was free space.");
+        } catch (SQLException e) {
+            logger.warning("Could not compact the SQLite database, it will be tried again at the next start: "
+                    + e.getMessage());
         }
     }
 
