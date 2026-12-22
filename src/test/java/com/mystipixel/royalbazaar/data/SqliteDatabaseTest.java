@@ -64,4 +64,43 @@ class SqliteDatabaseTest extends DatabaseScenarios {
             assertEquals(BazaarDatabase.SCHEMA_VERSION, rs.getInt(1));
         }
     }
+
+    @Test
+    void startingCompactsAFileMostlyMadeOfPrunedHistory() throws Exception {
+        a.close();
+        b.close();
+        String url = "jdbc:sqlite:" + dataFolder.resolve("shared.db").toAbsolutePath();
+        try (Connection c = DriverManager.getConnection(url); Statement st = c.createStatement()) {
+            st.executeUpdate("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)"
+                    + " INSERT INTO rb_history SELECT 'minecraft:wheat', i, 10 FROM n");
+            st.executeUpdate("DELETE FROM rb_history");
+        }
+        long[] pruned = pages(url);
+        assertTrue(pruned[1] * 4 >= pruned[0], "the prune left most of the file free");
+
+        a = open();
+        java.nio.file.Path wal = dataFolder.resolve("shared.db-wal");
+        assertTrue(!java.nio.file.Files.exists(wal) || java.nio.file.Files.size(wal) == 0,
+                "the rebuilt copy does not stay behind in the WAL file");
+        b = open();
+        long[] compacted = pages(url);
+        assertEquals(0, compacted[1]);
+        assertTrue(compacted[0] < pruned[0] - pruned[1] + 10, "the free pages are gone from the file");
+        assertEquals(10, row(a, WHEAT).mid(), 1e-9);
+    }
+
+    /** {@code {page_count, freelist_count}} of the file. */
+    private static long[] pages(String url) throws Exception {
+        try (Connection c = DriverManager.getConnection(url); Statement st = c.createStatement()) {
+            long[] out = new long[2];
+            String[] names = {"page_count", "freelist_count"};
+            for (int i = 0; i < 2; i++) {
+                try (java.sql.ResultSet rs = st.executeQuery("PRAGMA " + names[i])) {
+                    rs.next();
+                    out[i] = rs.getLong(1);
+                }
+            }
+            return out;
+        }
+    }
 }
