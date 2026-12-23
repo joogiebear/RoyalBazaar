@@ -1,3 +1,9 @@
+## 2026.52.1 - 2026-12-23
+
+### Fixes
+- keep each returned stack's item id and log what was kept (#64) (`067ba6e`)
+- keep returned items from being lost when they are handed back (#63) (`aab3bef`)
+
 ## 2026.52.0 - 2026-12-22
 
 ### Fixes
