@@ -579,23 +579,31 @@ public final class BazaarService {
     // The seller left, and their inventory was saved without these: keep them in the database for their next join.
     private void keepForLater(Player seller, List<ItemStack> taken, String itemId) {
         int count = taken.stream().mapToInt(ItemStack::getAmount).sum();
-        UUID owner = seller.getUniqueId();
         List<BazaarDatabase.PendingReturn> stacks = new ArrayList<>();
         for (ItemStack stack : taken) {
             stacks.add(new BazaarDatabase.PendingReturn(itemId, stack.serializeAsBytes()));
         }
+        keepRows(seller, stacks, count + " " + itemId);
+    }
+
+    private void keepRows(Player seller, List<BazaarDatabase.PendingReturn> stacks, String what) {
+        UUID owner = seller.getUniqueId();
         try {
             db.submit("keep returns for " + owner, () -> {
                 database.addReturns(owner, stacks);
                 return null;
             }).whenComplete((ignored, failure) -> {
                 if (failure != null) {
-                    logger.log(Level.SEVERE, "Could not return " + count + " " + itemId + " to " + seller.getName()
+                    logger.log(Level.SEVERE, "Could not return " + what + " to " + seller.getName()
                             + " (" + owner + "), who left while a bazaar sale was refused. Give them back by hand.", failure);
+                } else {
+                    // the readable record of what was kept, should the stored stacks later be lost or unreadable
+                    logger.info("Keeping " + what + " for " + seller.getName() + " (" + owner
+                            + ") until their next join, from a bazaar sale that was refused after they left.");
                 }
             });
         } catch (RuntimeException closing) {
-            logger.log(Level.SEVERE, "Could not return " + count + " " + itemId + " to " + seller.getName()
+            logger.log(Level.SEVERE, "Could not return " + what + " to " + seller.getName()
                     + " (" + owner + "), who left while a bazaar sale was refused. Give them back by hand.", closing);
         }
     }
@@ -610,8 +618,8 @@ public final class BazaarService {
         // logged before the rows go, so a crash before delivery leaves what to give back by hand; removing them
         // only after delivery would instead risk handing the stacks over twice
         db.submit("returns for " + owner, () -> database.takeReturns(owner, stack ->
-                        logger.info("Handing back a bazaar stack of " + stack.itemId() + " to " + name + " (" + owner
-                                + "): " + Base64.getEncoder().encodeToString(stack.stack()))))
+                        logger.info("Taking a kept bazaar stack of " + stack.itemId() + " for " + name + " (" + owner
+                                + ") to hand back: " + Base64.getEncoder().encodeToString(stack.stack()))))
                 .handleAsync((stacks, failure) -> {
                     if (failure != null) {
                         logger.log(Level.WARNING, "Could not check for bazaar items to return to " + player.getName()
@@ -623,9 +631,11 @@ public final class BazaarService {
                     }
                     Player current = live(player);
                     List<ItemStack> items = new ArrayList<>();
+                    List<BazaarDatabase.PendingReturn> readable = new ArrayList<>();
                     for (BazaarDatabase.PendingReturn stack : stacks) {
                         try {
                             items.add(ItemStack.deserializeBytes(stack.stack()));
+                            readable.add(stack);
                         } catch (RuntimeException unreadable) {
                             logger.log(Level.SEVERE, "Could not read a bazaar stack of " + stack.itemId() + " kept for "
                                     + player.getName() + " (" + owner + "). Give it back by hand; its data was logged"
@@ -636,7 +646,9 @@ public final class BazaarService {
                         return null;
                     }
                     if (current == null) {
-                        keepForLater(player, items, stacks.get(0).itemId());
+                        // each row keeps its own item id; the unreadable ones are not kept again, the log above has them
+                        int kept = items.stream().mapToInt(ItemStack::getAmount).sum();
+                        keepRows(player, readable, kept + " item(s)");
                         return null;
                     }
                     int count = 0;

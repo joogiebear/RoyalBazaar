@@ -647,6 +647,33 @@ class BazaarServiceTest {
     }
 
     @Test
+    void returnsKeptAgainWhenThePlayerLeftAgainKeepTheirOwnItemIds() throws SQLException {
+        byte[] wheat = {1};
+        byte[] custom = {2};
+        byte[] unreadable = {3};
+        database.addReturns(player.getUniqueId(), List.of(
+                new BazaarDatabase.PendingReturn("minecraft:wheat", wheat),
+                new BazaarDatabase.PendingReturn("ecoitem:gone", unreadable),
+                new BazaarDatabase.PendingReturn(item.id(), custom)));
+        when(server.getPlayer(player.getUniqueId())).thenReturn(null);
+        ItemStack wheatStack = stack(3, customMetadata);
+        ItemStack customStack = stack(7, customMetadata);
+        try (var stacks = mockStatic(ItemStack.class)) {
+            stacks.when(() -> ItemStack.deserializeBytes(wheat)).thenReturn(wheatStack);
+            stacks.when(() -> ItemStack.deserializeBytes(custom)).thenReturn(customStack);
+            stacks.when(() -> ItemStack.deserializeBytes(unreadable)).thenThrow(new IllegalArgumentException("unknown item"));
+            service.deliverReturns(player);
+            await(db.submit("wait for the returns", () -> null));
+            await(db.submit("wait for the keep", () -> null));
+        }
+        List<BazaarDatabase.PendingReturn> kept = database.takeReturns(player.getUniqueId(), stack -> { });
+        assertEquals(List.of("minecraft:wheat", item.id()), kept.stream().map(BazaarDatabase.PendingReturn::itemId).toList());
+        assertArrayEquals(wheat, kept.get(0).stack());
+        assertArrayEquals(custom, kept.get(1).stack());
+        verify(inventory, never()).addItem(any(ItemStack[].class));
+    }
+
+    @Test
     void secondTradeWhileTheFirstIsInFlightIsRefused() {
         readyToBuy(TradeMode.BOTH);
         CompletableFuture<TradeResult> first = service.buy(player, item.id(), 10);
