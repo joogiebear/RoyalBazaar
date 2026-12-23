@@ -2,7 +2,7 @@ name: Strip tool footer
 
 # Removes tool attribution (a "Generated with/by Claude Code" footer, session links,
 # Co-Authored-By/Claude-Session trailers, the project attribution marker) that the posting
-# tool adds to PR bodies, reviews and comments written by the repository owner. Runs only
+# tool adds to PR bodies, reviews and comments written by joogiebear. Runs only
 # when such text is present, takes a few seconds, and is separate from CI. Edits made here
 # use GITHUB_TOKEN, which does not start another workflow run, so it cannot loop.
 on:
@@ -32,12 +32,12 @@ concurrency:
 
 jobs:
   strip:
-    # Skipped (no runner, no minutes) unless the owner's text mentions claude.
+    # Skipped (no runner, no minutes) unless joogiebear's text mentions claude.
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event.pull_request.user.login == github.repository_owner && contains(github.event.pull_request.body, 'claude')) ||
-      (github.event.comment.user.login == github.repository_owner && contains(github.event.comment.body, 'claude')) ||
-      (github.event.review.user.login == github.repository_owner && contains(github.event.review.body, 'claude'))
+      (github.event.pull_request.user.login == 'joogiebear' && contains(github.event.pull_request.body, 'claude')) ||
+      (github.event.comment.user.login == 'joogiebear' && contains(github.event.comment.body, 'claude')) ||
+      (github.event.review.user.login == 'joogiebear' && contains(github.event.review.body, 'claude'))
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -46,7 +46,7 @@ jobs:
           script: |
             const owner = context.repo.owner;
             const repo = context.repo.repo;
-            const me = context.payload.repository.owner.login;
+            const me = 'joogiebear';
             const drop = [
               /^\s*(?:🤖\s*)?_?\s*Generated (?:with|by) \[?Claude Code\]?(?:\([^)]*\))?\.?\s*_?\s*$/i,
               /^\s*_?Requested by .*\]\(https:\/\/claude\.ai\/[^)]*\)\s*_?\s*$/i,
