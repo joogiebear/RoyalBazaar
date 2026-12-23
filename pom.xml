@@ -24,7 +24,7 @@
         </repository>
         <repository>
             <id>royal-common</id>
-            <url>https://raw.githubusercontent.com/joogiebear/royal-common/maven</url>
+            <url>https://raw.githubusercontent.com/RoyalMCPlugins/royal-common/maven</url>
         </repository>
         <repository>
             <id>jitpack.io</id>

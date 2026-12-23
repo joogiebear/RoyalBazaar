@@ -3,13 +3,13 @@
 A Hypixel-style **Bazaar** for Paper: a commodity market with algorithmic dynamic pricing, built for
 the eco suite.
 
-Where [RoyalAuctions](https://github.com/joogiebear/RoyalAuctions) handles *one-off* items, the
+Where [RoyalAuctions](https://github.com/RoyalMCPlugins/RoyalAuctions) handles *one-off* items, the
 Bazaar handles the things players trade constantly — cobblestone, wheat, mob drops, enchanted
 materials. Different problem, different UI.
 
-Part of a suite with [RoyalBank](https://github.com/joogiebear/RoyalBank),
-[RoyalAuctions](https://github.com/joogiebear/RoyalAuctions) and
-[EconGuard](https://github.com/joogiebear/EconGuard).
+Part of a suite with [RoyalBank](https://github.com/RoyalMCPlugins/RoyalBank),
+[RoyalAuctions](https://github.com/RoyalMCPlugins/RoyalAuctions) and
+[EconGuard](https://github.com/RoyalMCPlugins/EconGuard).
 
 ---
 
