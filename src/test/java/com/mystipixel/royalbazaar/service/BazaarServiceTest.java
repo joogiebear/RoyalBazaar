@@ -629,6 +629,24 @@ class BazaarServiceTest {
     }
 
     @Test
+    void anUnreadableKeptStackDoesNotTakeTheOthersWithIt() throws SQLException {
+        byte[] unreadable = {1};
+        byte[] readable = {2};
+        database.addReturns(player.getUniqueId(), List.of(
+                new BazaarDatabase.PendingReturn("ecoitem:gone", unreadable),
+                new BazaarDatabase.PendingReturn(item.id(), readable)));
+        ItemStack kept = stack(7, customMetadata);
+        try (var stacks = mockStatic(ItemStack.class)) {
+            stacks.when(() -> ItemStack.deserializeBytes(unreadable)).thenThrow(new IllegalArgumentException("unknown item"));
+            stacks.when(() -> ItemStack.deserializeBytes(readable)).thenReturn(kept);
+            service.deliverReturns(player);
+            await(db.submit("wait for the returns", () -> null));
+        }
+        verify(inventory).addItem(kept);
+        verify(player).saveData();
+    }
+
+    @Test
     void secondTradeWhileTheFirstIsInFlightIsRefused() {
         readyToBuy(TradeMode.BOTH);
         CompletableFuture<TradeResult> first = service.buy(player, item.id(), 10);

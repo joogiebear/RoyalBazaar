@@ -28,6 +28,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -457,9 +458,10 @@ public final class BazaarDatabase {
 
     /**
      * Removes and returns everything kept for a player, in one transaction, so with servers sharing the
-     * database only one of them hands the stacks over.
+     * database only one of them hands the stacks over. {@code beforeRemoval} sees each stack before the
+     * removal commits.
      */
-    public List<PendingReturn> takeReturns(UUID player) throws SQLException {
+    public List<PendingReturn> takeReturns(UUID player, Consumer<PendingReturn> beforeRemoval) throws SQLException {
         return db.inTransaction(tx -> {
             List<PendingReturn> out = new ArrayList<>();
             List<Long> ids = new ArrayList<>();
@@ -474,6 +476,7 @@ public final class BazaarDatabase {
                     }
                 }
             }
+            out.forEach(beforeRemoval);
             if (!ids.isEmpty()) {
                 try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM rb_returns WHERE id = ?")) {
                     for (long id : ids) {
