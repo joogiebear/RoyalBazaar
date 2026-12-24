@@ -109,7 +109,7 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
             return;
         }
         new com.mystipixel.royalbazaar.config.ConfigValidator(this, config).validate();
-        this.messages = new com.mystipixel.royalbazaar.message.MessageManager(this, config.files());
+        this.messages = new com.mystipixel.royalbazaar.message.MessageManager(this, config.files(), config::currency);
         this.vault = new VaultHook(this);
 
         this.eco = new EcoHook();
@@ -199,7 +199,7 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         service.profiles(profiles);
         getServer().getPluginManager().registerEvents(profiles, this);
         profiles.registerIfEnabled(getServer().getPluginManager().getPlugin(SkyblockGate.SKYBLOCK));
-        this.menus = new MenuManager(this, config.files());
+        this.menus = new MenuManager(this, config.files(), config::currency);
         itemNames.reload(new File(getDataFolder(), "lang"), getLogger());
         this.gui = new GuiManager(menus, market, service, eco, itemNames, messages);
 

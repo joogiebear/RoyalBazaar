@@ -430,6 +430,17 @@ button behaves correctly however the player arrived.
 A fixed slot can also set `disabled-item:` and `disabled-lore:`. They replace the slot's item and lore
 when every buy or sell action on it is turned off by the item's `trade_mode`.
 
+### Currency
+
+Prices show a `$` by default. `currency` in `config.yml` changes that in every menu and message at once:
+
+```yaml
+currency: "%amount% coins"      # or "€%amount%", or "" for the bare number
+```
+
+It takes the place of a `$` written directly in front of a placeholder (`$%rbazaar_buy_price%` in a menu, `${total}` in
+`messages.yml`), so files from before this setting follow it too. A line where you wrote something else keeps your text.
+
 ### Searching in other languages
 
 Search matches an item's configured name and id, ignoring case and accents. The server only knows

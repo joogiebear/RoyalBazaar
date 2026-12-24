@@ -214,7 +214,7 @@ public final class EffectDispatcher {
                     Map.of("scope", scope));
         } else {
             messages.send(player, "sell-all.done",
-                    "&aSold &f{units}&a from &f{items}&a item type(s) for &6{proceeds}&a.",
+                    "&aSold &f{units}&a from &f{items}&a item type(s) for &6${proceeds}&a.",
                     Map.of("units", String.valueOf(result.units()),
                             "items", String.valueOf(result.distinctItems()),
                             "proceeds", String.format("%,.2f", result.proceeds())));

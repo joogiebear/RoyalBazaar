@@ -7,6 +7,11 @@ default-category: ""
 # skipped) or replaced; both log a warning. Restart to apply.
 command-aliases: []
 
+# How money is written in the menus and messages, e.g. "%amount% coins", "€%amount%" or "&6%amount%⛃". It takes the
+# place of the $ in front of a price in gui/*.yml and messages.yml, also in files from before this setting.
+# Lines where you wrote something else instead of the $ keep your own text. /bazaar reload applies it.
+currency: "$%amount%"
+
 # Items are configured in categories/*.yml, menus in gui/*.yml (EcoMenus-style layouts).
 
 gui:
