@@ -1,5 +1,7 @@
 package com.mystipixel.royalbazaar.market;
 
+import java.util.Map;
+
 /**
  * One tradeable commodity. Pricing parameters are immutable and come from {@code categories/*.yml};
  * the live state ({@code mid}, volume, stats) is main-thread only and is a cache of the item's
@@ -36,7 +38,7 @@ public final class MarketItem {
     private double midWeekAgo;
     private double weekLow;
     private double weekHigh;
-    private String dayGraph = "";
+    private Map<String, String> graphs = Map.of();
 
     // grid position from config, or -1 to flow into the next free slot
     private int pinnedSlot = -1;
@@ -157,7 +159,7 @@ public final class MarketItem {
         this.midWeekAgo = old.midWeekAgo;
         this.weekLow = old.weekLow;
         this.weekHigh = old.weekHigh;
-        this.dayGraph = old.dayGraph;
+        this.graphs = old.graphs;
     }
 
     /** Whether "sell all" sells this item ({@code sell_all} in its category file). */
@@ -223,9 +225,10 @@ public final class MarketItem {
 
     // the baseline is derived from rb_history, never written back
     /** {@link Sparkline} of the last 24 hours, or empty. */
-    public String dayGraph() { return dayGraph; }
+    /** The price graph behind a placeholder, or an empty string when there is none yet. */
+    public String graph(String placeholder) { return graphs.getOrDefault(placeholder, ""); }
 
-    public void setDayGraph(String dayGraph) { this.dayGraph = dayGraph; }
+    public void setGraphs(Map<String, String> graphs) { this.graphs = Map.copyOf(graphs); }
 
     public void setMidYesterday(double midYesterday) {
         if (midYesterday > 0) {

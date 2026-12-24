@@ -10,6 +10,7 @@ import com.mystipixel.royalbazaar.hooks.VaultHook;
 import com.mystipixel.royalbazaar.market.Curve;
 import com.mystipixel.royalbazaar.market.MarketItem;
 import com.mystipixel.royalbazaar.market.MarketManager;
+import com.mystipixel.royalbazaar.market.PriceGraph;
 import com.mystipixel.royalbazaar.market.PricingEngine;
 import com.mystipixel.royalbazaar.market.StateRow;
 import com.mystipixel.royalbazaar.market.TradeMode;
@@ -1325,7 +1326,10 @@ public final class BazaarService {
         String noWeekRange = messages.get("format.no-week-range", "-");
         p.put("rbazaar_low_7d", item.weekLow() > 0 ? vault.formatPrice(item.weekLow()) : noWeekRange);
         p.put("rbazaar_high_7d", item.weekHigh() > 0 ? vault.formatPrice(item.weekHigh()) : noWeekRange);
-        p.put("rbazaar_sparkline_24h", item.dayGraph().isEmpty() ? noWeekRange : item.dayGraph());
+        for (PriceGraph graph : PriceGraph.values()) {
+            String bars = item.graph(graph.placeholder());
+            p.put(graph.placeholder(), bars.isEmpty() ? noWeekRange : bars);
+        }
         if (viewer != null) {
             int held = eco.countHeld(viewer, item.id());
             p.put("rbazaar_held_amount", String.valueOf(held));

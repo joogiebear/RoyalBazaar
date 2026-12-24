@@ -25,6 +25,7 @@ import com.mystipixel.royalbazaar.hooks.VaultHook;
 import com.mystipixel.royalbazaar.market.Curve;
 import com.mystipixel.royalbazaar.market.MarketItem;
 import com.mystipixel.royalbazaar.market.MarketManager;
+import com.mystipixel.royalbazaar.market.PriceGraph;
 import com.mystipixel.royalbazaar.market.Sparkline;
 import com.mystipixel.royalbazaar.market.TradeSide;
 import com.mystipixel.royalbazaar.service.BazaarMarketService;
@@ -59,16 +60,17 @@ import org.bukkit.entity.Player;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 public final class RoyalBazaarPlugin extends JavaPlugin {
 
     // identifies the plugin, not the server, so it isn't configurable
     private static final int BSTATS_PLUGIN_ID = 32734;
     private static final String MAYORS_SPREAD_KEY = "bazaar_spread";
-    private static final int GRAPH_STEPS = 24;
-    private static final long GRAPH_STEP_MS = 60L * 60L * 1000L;
     private static final String MAYORS_TAX_KEY = "bazaar_tax";
 
     private PluginConfig config;
@@ -241,25 +243,38 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
 
     private MarketEngine.Settings engineSettings() {
         return new MarketEngine.Settings(market.curves(), config.tickIntervalMs(), config.historyIntervalMs(),
-                config.historyRetentionDays());
+                config.historyRetentionDays(), config.fullHistoryDays());
     }
 
     // 7-day stats and the 24h baseline as the engine-lease holder last stored them, and 24h volume. Read on the
     // engine's thread, since adding up a day of trades would hold up the trades themselves
     private void refreshStats() {
         engineDb.submit("read history stats", () -> database.stats()).thenAcceptAsync(this::applyStats, mainQueue);
-        if (menus.mention("%rbazaar_sparkline_24h%")) {
-            long since = System.currentTimeMillis() - GRAPH_STEPS * GRAPH_STEP_MS;
-            engineDb.submit("read price graphs", () -> database.priceSteps(since, GRAPH_STEP_MS, GRAPH_STEPS))
-                    .thenAcceptAsync(this::applyGraphs, mainQueue);
+        List<PriceGraph> shown = Stream.of(PriceGraph.values())
+                .filter(graph -> menus.mention("%" + graph.placeholder() + "%")).toList();
+        if (!shown.isEmpty()) {
+            long now = System.currentTimeMillis();
+            engineDb.submit("read price graphs", () -> {
+                Map<PriceGraph, Map<String, double[]>> out = new EnumMap<>(PriceGraph.class);
+                for (PriceGraph graph : shown) {
+                    out.put(graph, database.priceSteps(now - graph.steps() * graph.stepMs(), graph.stepMs(), graph.steps()));
+                }
+                return out;
+            }).thenAcceptAsync(this::applyGraphs, mainQueue);
         }
         prices.refreshVolume(engineDb);
     }
 
-    private void applyGraphs(Map<String, double[]> graphs) {
+    private void applyGraphs(Map<PriceGraph, Map<String, double[]>> graphs) {
         for (MarketItem item : market.all()) {
-            double[] steps = graphs.get(item.curve().stateId());
-            item.setDayGraph(steps == null ? "" : Sparkline.of(steps));
+            Map<String, String> bars = new HashMap<>();
+            graphs.forEach((graph, prices) -> {
+                double[] steps = prices.get(item.curve().stateId());
+                if (steps != null) {
+                    bars.put(graph.placeholder(), Sparkline.of(steps));
+                }
+            });
+            item.setGraphs(bars);
         }
     }
 

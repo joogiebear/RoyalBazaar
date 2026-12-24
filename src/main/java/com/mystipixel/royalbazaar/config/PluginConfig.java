@@ -89,6 +89,11 @@ public final class PluginConfig {
         return config.yaml().getInt("engine.history-retention-days", 30);
     }
 
+    /** Days every snapshot is kept before the history is thinned to one point an hour. 0 or less never thins it. */
+    public int fullHistoryDays() {
+        return config.yaml().getInt("engine.history-full-days", 2);
+    }
+
     public double emaAlpha() {
         return config.yaml().getDouble("engine.trend-ema-alpha", 0.2);
     }

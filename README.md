@@ -425,7 +425,8 @@ button behaves correctly however the player arrived.
 `%rbazaar_sell_value_64%` `%rbazaar_sell_value_all%` `%rbazaar_held_amount%` `%rbazaar_trend%`
 `%rbazaar_change_24h%` `%rbazaar_volume_24h%` `%rbazaar_spread_pct%`
 `%rbazaar_category%` `%rbazaar_category_id%` `%rbazaar_group%` `%rbazaar_group_name%`
-`%rbazaar_trade_mode%` `%rbazaar_sell_tax_pct%` `%rbazaar_sparkline_24h%` (the last 24 hours as a small graph)
+`%rbazaar_trade_mode%` `%rbazaar_sell_tax_pct%` `%rbazaar_sparkline_24h%` `%rbazaar_sparkline_7d%` `%rbazaar_sparkline_30d%`
+(the price over that time as a small graph; the longest needs `history-retention-days` of 30 or more)
 
 A fixed slot can also set `disabled-item:` and `disabled-lore:`. They replace the slot's item and lore
 when every buy or sell action on it is turned off by the item's `trade_mode`.

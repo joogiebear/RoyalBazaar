@@ -1,5 +1,6 @@
 package com.mystipixel.royalbazaar.config;
 
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.junit.jupiter.api.Test;
 
@@ -29,8 +30,10 @@ class CurrencyTest {
         assertNull(Currency.apply("€", (String) null));
     }
 
-    private static String withoutComments(YamlConfiguration yaml) {
-        return yaml.saveToString().replaceAll("(?m)^\\s*(#.*)?\\R", "");
+    private static Map<String, Object> values(YamlConfiguration yaml) {
+        Map<String, Object> out = yaml.getValues(true);
+        out.values().removeIf(ConfigurationSection.class::isInstance);
+        return out;
     }
 
     @Test
@@ -40,7 +43,7 @@ class CurrencyTest {
         for (File file : menus) {
             YamlConfiguration menu = YamlConfiguration.loadConfiguration(file);
             YamlConfiguration same = Currency.apply(Currency.DEFAULT, menu);
-            assertEquals(withoutComments(menu), withoutComments(same), file.getName());
+            assertEquals(values(menu), values(same), file.getName());
             String text = Currency.apply("%amount% coins", menu).saveToString();
             assertFalse(text.contains("$"), file.getName());
             assertEquals(menu.getMapList("slots").size(), same.getMapList("slots").size());

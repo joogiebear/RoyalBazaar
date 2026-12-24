@@ -28,6 +28,10 @@ engine:
   # How long price history and the trade log are kept, in days. Older rows are deleted after each
   # new snapshot. 0 = keep everything (the tables grow without bound).
   history-retention-days: 30
+  # After this many days the price history is thinned to one point an hour (the hour's lowest and highest price
+  # also stay for a week, for the week range in the menus). This makes the database much smaller; what is
+  # thinned out does not come back. 0 = keep every snapshot.
+  history-full-days: 2
   # Smoothing for the trend arrow (0..1). Lower = smoother, slower to flip.
   trend-ema-alpha: 0.2
 

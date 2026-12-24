@@ -26,8 +26,11 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -41,6 +44,9 @@ import java.util.logging.Logger;
 public final class BazaarDatabase {
 
     static final int SCHEMA_VERSION = 4;
+    private static final long HOUR_MS = 60L * 60L * 1000L;
+    private static final long THIN_CHUNK_MS = 6 * HOUR_MS;
+    private static final int THIN_INSERT_ROWS = 200;
     // one for trades and one for the engine, whose statistics read a week of history; every transaction takes the
     // write lock up front and waits its turn for it
     private static final int SQLITE_CONNECTIONS = 2;
@@ -811,6 +817,102 @@ public final class BazaarDatabase {
             }
         }
         return out;
+    }
+
+    /**
+     * Thins the price history from {@code from} up to {@code before}: of each item's snapshots in an hour the first
+     * stays and, with {@code keepExtremes}, the lowest and the highest. Goes a quarter of a day per transaction so
+     * trades get in between. Returns where it got to when {@code stop} ended it, otherwise {@code before}.
+     */
+    public long thinHistory(long from, long before, boolean keepExtremes, BooleanSupplier stop) throws SQLException {
+        long at = oldestSnapshot(from);
+        while (at < before) {
+            if (stop.getAsBoolean()) {
+                return at;
+            }
+            long start = at;
+            long until = Math.min(before, start - start % HOUR_MS + THIN_CHUNK_MS);
+            db.inTransaction(tx -> {
+                thinChunk(tx.connection(), start, until, keepExtremes);
+                return null;
+            });
+            at = oldestSnapshot(until);      // skips a gap in the history
+        }
+        return before;
+    }
+
+    // the oldest snapshot from this time on, or Long.MAX_VALUE
+    private long oldestSnapshot(long from) throws SQLException {
+        try (Connection c = pool.getConnection();
+             PreparedStatement ps = c.prepareStatement("SELECT MIN(ts) FROM rb_history WHERE ts >= ?")) {
+            ps.setLong(1, from);
+            try (ResultSet rs = ps.executeQuery()) {
+                long ts = rs.next() ? rs.getLong(1) : 0;
+                return rs.wasNull() ? Long.MAX_VALUE : ts;
+            }
+        }
+    }
+
+    // writes the few rows that stay again instead of naming the many that go
+    private void thinChunk(Connection c, long from, long until, boolean keepExtremes) throws SQLException {
+        Map<String, Hour> hours = new LinkedHashMap<>();
+        int rows = 0;
+        try (PreparedStatement ps = c.prepareStatement("SELECT item_id, ts, mid_price FROM rb_history" + byTimestamp()
+                + " WHERE ts >= ? AND ts < ? ORDER BY ts")) {
+            ps.setLong(1, from);
+            ps.setLong(2, until);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    rows++;
+                    Snapshot next = new Snapshot(rs.getString(1), rs.getLong(2), rs.getDouble(3));
+                    hours.merge(next.itemId() + ' ' + next.ts() / HOUR_MS, new Hour(next, next, next), Hour::with);
+                }
+            }
+        }
+        Set<Snapshot> stay = new LinkedHashSet<>();
+        for (Hour hour : hours.values()) {
+            stay.add(hour.first());
+            if (keepExtremes) {
+                // a price that only repeats the first adds nothing
+                if (hour.low().mid() < hour.first().mid()) {
+                    stay.add(hour.low());
+                }
+                if (hour.high().mid() > hour.first().mid()) {
+                    stay.add(hour.high());
+                }
+            }
+        }
+        if (stay.size() == rows) {
+            return;
+        }
+        try (PreparedStatement ps = c.prepareStatement("DELETE FROM rb_history WHERE ts >= ? AND ts < ?")) {
+            ps.setLong(1, from);
+            ps.setLong(2, until);
+            ps.executeUpdate();
+        }
+        List<Snapshot> left = List.copyOf(stay);
+        for (int i = 0; i < left.size(); i += THIN_INSERT_ROWS) {
+            List<Snapshot> some = left.subList(i, Math.min(left.size(), i + THIN_INSERT_ROWS));
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO rb_history (item_id, ts, mid_price) VALUES "
+                    + String.join(",", Collections.nCopies(some.size(), "(?,?,?)")))) {
+                int at = 1;
+                for (Snapshot row : some) {
+                    ps.setString(at++, row.itemId());
+                    ps.setLong(at++, row.ts());
+                    ps.setDouble(at++, row.mid());
+                }
+                ps.executeUpdate();
+            }
+        }
+    }
+
+    private record Snapshot(String itemId, long ts, double mid) {
+    }
+
+    private record Hour(Snapshot first, Snapshot low, Snapshot high) {
+        Hour with(Hour later) {
+            return new Hour(first, later.low.mid < low.mid ? later.low : low, later.high.mid > high.mid ? later.high : high);
+        }
     }
 
     /**
