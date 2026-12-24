@@ -83,18 +83,43 @@ abstract class DatabaseScenarios {
     @Test
     void keptReturnsAreHandedOverOnceAcrossServers() throws Exception {
         UUID seller = UUID.randomUUID();
-        a.addReturns(seller, List.of(new BazaarDatabase.PendingReturn("minecraft:wheat", new byte[]{1, 2, 3}),
-                new BazaarDatabase.PendingReturn("minecraft:wheat", new byte[]{4})));
-        assertThrows(IllegalStateException.class, () -> b.takeReturns(seller, stack -> {
+        a.addReturns(seller, List.of(new BazaarDatabase.PendingReturn("minecraft:wheat", new byte[]{1, 2, 3}, null),
+                new BazaarDatabase.PendingReturn("minecraft:wheat", new byte[]{4}, null)));
+        assertThrows(IllegalStateException.class, () -> b.takeReturns(seller, null, stack -> {
             throw new IllegalStateException("not logged");
         }));
         List<String> seen = new ArrayList<>();
-        List<BazaarDatabase.PendingReturn> first = b.takeReturns(seller, stack -> seen.add(stack.itemId()));
+        List<BazaarDatabase.PendingReturn> first = b.takeReturns(seller, null, stack -> seen.add(stack.itemId()));
         assertEquals(List.of("minecraft:wheat", "minecraft:wheat"), seen, "kept until every stack was seen");
         assertEquals(2, first.size());
         assertArrayEquals(new byte[]{1, 2, 3}, first.get(0).stack());
-        assertEquals(0, a.takeReturns(seller, stack -> { }).size(), "taken once, by one server");
-        assertEquals(0, a.takeReturns(PLAYER, stack -> { }).size());
+        assertEquals(0, a.takeReturns(seller, null, stack -> { }).size(), "taken once, by one server");
+        assertEquals(0, a.takeReturns(PLAYER, null, stack -> { }).size());
+    }
+
+    @Test
+    void keptReturnsWaitForTheProfileTheyCameFrom() throws Exception {
+        UUID seller = UUID.randomUUID();
+        UUID mine = UUID.randomUUID();
+        UUID other = UUID.randomUUID();
+        UUID heir = UUID.randomUUID();
+        a.addReturns(seller, List.of(new BazaarDatabase.PendingReturn("minecraft:wheat", new byte[]{1}, mine),
+                new BazaarDatabase.PendingReturn("minecraft:coal", new byte[]{2}, null)));
+        assertEquals(List.of("minecraft:coal"), ids(b.takeReturns(seller, other, stack -> { })),
+                "only what was kept before profiles were recorded");
+        List<BazaarDatabase.PendingReturn> back = b.takeReturns(seller, mine, stack -> { });
+        assertEquals(List.of("minecraft:wheat"), ids(back));
+        assertEquals(mine, back.getFirst().profile());
+
+        a.addReturns(seller, back);
+        assertEquals(1, a.moveReturns(seller, mine, heir, other));
+        assertEquals(0, a.moveReturns(seller, mine, heir, other), "safe to repeat");
+        assertEquals(List.of(), ids(b.takeReturns(seller, mine, stack -> { })));
+        assertEquals(List.of("minecraft:wheat"), ids(b.takeReturns(heir, null, stack -> { })), "null takes every profile's");
+    }
+
+    private static List<String> ids(List<BazaarDatabase.PendingReturn> stacks) {
+        return stacks.stream().map(BazaarDatabase.PendingReturn::itemId).toList();
     }
 
     @Test

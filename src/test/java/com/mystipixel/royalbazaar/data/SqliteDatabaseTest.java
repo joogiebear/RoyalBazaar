@@ -66,6 +66,25 @@ class SqliteDatabaseTest extends DatabaseScenarios {
     }
 
     @Test
+    void aVersionThreeDatabaseKeepsItsReturns() throws Exception {
+        java.util.UUID seller = java.util.UUID.randomUUID();
+        a.close();
+        b.close();
+        String url = "jdbc:sqlite:" + dataFolder.resolve("shared.db").toAbsolutePath();
+        try (Connection c = DriverManager.getConnection(url); Statement st = c.createStatement()) {
+            st.executeUpdate("ALTER TABLE rb_returns DROP COLUMN profile");
+            st.executeUpdate("UPDATE rb_schema_version SET version = 3");
+            st.executeUpdate("INSERT INTO rb_returns (player, item_id, stack, ts) VALUES ('" + seller
+                    + "', 'minecraft:wheat', x'01', 5)");
+        }
+        a = open();
+        b = open();
+        var kept = a.takeReturns(seller, java.util.UUID.randomUUID(), stack -> { });
+        assertEquals(1, kept.size(), "any profile gets what was kept before profiles were recorded");
+        assertNull(kept.getFirst().profile());
+    }
+
+    @Test
     void startingCompactsAFileMostlyMadeOfPrunedHistory() throws Exception {
         a.close();
         b.close();

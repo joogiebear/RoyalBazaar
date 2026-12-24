@@ -31,6 +31,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -72,6 +73,7 @@ public final class BazaarService {
     // reads that take too long to run between trades
     private DbExecutor slowReads;
     private volatile TradeGate gate = TradeGate.OPEN;
+    private Profiles profiles = Profiles.NONE;
     private final SkyblockSave saver;
     // one trade (or sell-all run) per player at a time, so a double click can't spend the same quote twice
     private final BusyGuard<UUID> busy = new BusyGuard<>();
@@ -120,6 +122,16 @@ public final class BazaarService {
     /** What every trade asks before it starts, after the bazaar-closing check. Set once in onEnable. */
     public void gate(TradeGate gate) {
         this.gate = gate == null ? TradeGate.OPEN : gate;
+    }
+
+    /** Where a player's profile is read from. Set once in onEnable. */
+    public void profiles(Profiles source) {
+        this.profiles = source;
+    }
+
+    /** Whether a trade of this player is still going through. */
+    public boolean trading(UUID player) {
+        return busy.isBusy(player);
     }
 
     /** What a player's sell tax is multiplied by, read on the main thread. Set once in onEnable. */
@@ -959,17 +971,18 @@ public final class BazaarService {
         player.getInventory().setStorageContents(reserved);
 
         UUID seller = player.getUniqueId();
+        UUID profile = profiles.active(seller);
         return db.submit("sell " + itemId, () -> database.trade(curve, TradeSide.SELL, fill, quoted, seller, proceeds))
                 .handleAsync((outcome, failure) -> outcome, db.mainThread())
-                .thenCompose(outcome -> finishSell(player, curve, fill, proceeds, taken, outcome));
+                .thenCompose(outcome -> finishSell(player, profile, curve, fill, proceeds, taken, outcome));
     }
 
     // main thread; outcome is null when the transaction failed
-    private CompletableFuture<TradeResult> finishSell(Player player, Curve curve, long qty, double proceeds,
+    private CompletableFuture<TradeResult> finishSell(Player player, UUID profile, Curve curve, long qty, double proceeds,
                                                       List<ItemStack> taken, TradeOutcome outcome) {
         String itemId = curve.id();
         if (outcome == null || !outcome.ok()) {
-            giveBack(player, taken, itemId);
+            giveBack(player, profile, taken, itemId);
             if (outcome != null) {
                 prices.accept(outcome.row());
             }
@@ -979,7 +992,7 @@ public final class BazaarService {
         prices.accept(outcome.row());
         if (!vault.deposit(player, proceeds)) {
             return undo(curve, TradeSide.SELL, qty, outcome.logId()).thenApply(ignored -> {
-                giveBack(player, taken, itemId);
+                giveBack(player, profile, taken, itemId);
                 return TradeResult.fail(TradeResult.Status.ERROR, TradeSide.SELL, itemId,
                         messages.get("trade.reasons.payment-failed-returned",
                                 "Payment failed. Your items have been returned."));
@@ -995,10 +1008,11 @@ public final class BazaarService {
         return CompletableFuture.completedFuture(TradeResult.ok(TradeSide.SELL, itemId, qty, proceeds));
     }
 
-    private void giveBack(Player seller, List<ItemStack> taken, String itemId) {
+    private void giveBack(Player seller, UUID profile, List<ItemStack> taken, String itemId) {
         Player player = live(seller);
-        if (player == null) {
-            keepForLater(seller, taken, itemId);
+        // someone who left and rejoined, or switched profile, may hold another inventory than the one taken from
+        if (player == null || !Objects.equals(profile, profiles.active(player.getUniqueId()))) {
+            keepForLater(seller, profile, taken, itemId);
             return;
         }
         for (ItemStack stack : taken) {
@@ -1008,12 +1022,12 @@ public final class BazaarService {
         }
     }
 
-    // The seller left, and their inventory was saved without these: keep them in the database for their next join.
-    private void keepForLater(Player seller, List<ItemStack> taken, String itemId) {
+    // The seller left, and their inventory was saved without these: keep them in the database until they are back.
+    private void keepForLater(Player seller, UUID profile, List<ItemStack> taken, String itemId) {
         int count = taken.stream().mapToInt(ItemStack::getAmount).sum();
         List<BazaarDatabase.PendingReturn> stacks = new ArrayList<>();
         for (ItemStack stack : taken) {
-            stacks.add(new BazaarDatabase.PendingReturn(itemId, stack.serializeAsBytes()));
+            stacks.add(new BazaarDatabase.PendingReturn(itemId, stack.serializeAsBytes(), profile));
         }
         keepRows(seller, stacks, count + " " + itemId);
     }
@@ -1031,25 +1045,54 @@ public final class BazaarService {
                 } else {
                     // the readable record of what was kept, should the stored stacks later be lost or unreadable
                     logger.info("Keeping " + what + " for " + seller.getName() + " (" + owner
-                            + ") until their next join, from a bazaar sale that was refused after they left.");
+                            + ") until they are back, from a bazaar sale that was refused after they left"
+                            + (stacks.getFirst().profile() == null ? "." : " profile " + stacks.getFirst().profile() + "."));
                 }
-            });
+            }).thenRunAsync(() -> {
+                // they may have come back while this was being written
+                Player back = closed ? null : live(seller);
+                if (back != null) {
+                    deliverReturns(back);
+                }
+            }, db.mainThread());
         } catch (RuntimeException closing) {
             logger.log(Level.SEVERE, "Could not return " + what + " to " + seller.getName()
                     + " (" + owner + "), who left while a bazaar sale was refused. Give them back by hand.", closing);
         }
     }
 
+    /** Moves what is kept for a player's profile to another player or profile, and hands it over if that one is active. */
+    public void moveReturns(UUID from, UUID fromProfile, Player to, UUID toProfile) {
+        db.submit("move returns of " + from, () -> database.moveReturns(from, fromProfile, to.getUniqueId(), toProfile))
+                .handleAsync((moved, failure) -> {
+                    if (failure != null) {
+                        logger.log(Level.WARNING, "Could not move bazaar items kept for " + from + " on profile "
+                                + fromProfile + " to " + to.getName() + " on profile " + toProfile, failure);
+                    } else if (moved > 0) {
+                        Player current = live(to);
+                        if (current != null) {
+                            deliverReturns(current);
+                        }
+                    }
+                    return null;
+                }, db.mainThread());
+    }
+
     /**
-     * Hands over stacks kept for a player whose refused sale finished after they left. Completes on the main
-     * thread; if they have left again by then, the stacks are kept for the next join.
+     * Hands over stacks kept for a player whose refused sale finished after they left: those from the profile
+     * they are on now, and those with none recorded. Does nothing while their profile is still loading. Completes
+     * on the main thread; if they have left again or switched by then, the stacks are kept for later.
      */
     public void deliverReturns(Player player) {
         UUID owner = player.getUniqueId();
+        UUID profile = profiles.active(owner);
+        if (profile == null && profiles.used()) {
+            return;
+        }
         String name = player.getName();
         // logged before the rows go, so a crash before delivery leaves what to give back by hand; removing them
         // only after delivery would instead risk handing the stacks over twice
-        db.submit("returns for " + owner, () -> database.takeReturns(owner, stack ->
+        db.submit("returns for " + owner, () -> database.takeReturns(owner, profile, stack ->
                         logger.info("Taking a kept bazaar stack of " + stack.itemId() + " for " + name + " (" + owner
                                 + ") to hand back: " + Base64.getEncoder().encodeToString(stack.stack()))))
                 .handleAsync((stacks, failure) -> {
@@ -1077,7 +1120,7 @@ public final class BazaarService {
                     if (items.isEmpty()) {
                         return null;
                     }
-                    if (current == null) {
+                    if (current == null || !Objects.equals(profile, profiles.active(owner))) {
                         // each row keeps its own item id; the unreadable ones are not kept again, the log above has them
                         int kept = items.stream().mapToInt(ItemStack::getAmount).sum();
                         keepRows(player, readable, kept + " item(s)");

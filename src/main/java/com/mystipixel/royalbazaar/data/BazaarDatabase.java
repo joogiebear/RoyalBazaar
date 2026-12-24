@@ -40,7 +40,7 @@ import java.util.logging.Logger;
  */
 public final class BazaarDatabase {
 
-    static final int SCHEMA_VERSION = 3;
+    static final int SCHEMA_VERSION = 4;
     // one for trades and one for the engine, whose statistics read a week of history; every transaction takes the
     // write lock up front and waits its turn for it
     private static final int SQLITE_CONNECTIONS = 2;
@@ -153,8 +153,8 @@ public final class BazaarDatabase {
         int before = new SchemaVersion(db, "rb").ensure(SCHEMA_VERSION, (c, dialect, from, to) -> {
             if (from < 1) {
                 createTables(c, dialect);
-                addColumn(c, dialect, "frozen", dialect == Dialect.MYSQL ? "TINYINT NOT NULL DEFAULT 0" : "INTEGER NOT NULL DEFAULT 0");
-                addColumn(c, dialect, "version", dialect == Dialect.MYSQL ? "BIGINT NOT NULL DEFAULT 0" : "INTEGER NOT NULL DEFAULT 0");
+                addColumn(c, dialect, "rb_state", "frozen", dialect == Dialect.MYSQL ? "TINYINT NOT NULL DEFAULT 0" : "INTEGER NOT NULL DEFAULT 0");
+                addColumn(c, dialect, "rb_state", "version", dialect == Dialect.MYSQL ? "BIGINT NOT NULL DEFAULT 0" : "INTEGER NOT NULL DEFAULT 0");
                 createIndexIfMissing(c, dialect, "idx_rb_tx_ts", "rb_transactions", "ts");
             }
             if (from < 2) {
@@ -181,6 +181,9 @@ public final class BazaarDatabase {
                             + "ts BIGINT NOT NULL)");
                 }
                 createIndexIfMissing(c, dialect, "idx_rb_returns_player", "rb_returns", "player");
+            }
+            if (from < 4) {
+                addColumn(c, dialect, "rb_returns", "profile", "CHAR(36)");
             }
         });
         if (before < SCHEMA_VERSION) {
@@ -216,16 +219,17 @@ public final class BazaarDatabase {
         createIndexIfMissing(c, dialect, "idx_rb_tx_item", "rb_transactions", "item_id, ts");
     }
 
-    private void addColumn(Connection c, Dialect dialect, String column, String definition) throws SQLException {
+    private void addColumn(Connection c, Dialect dialect, String table, String column, String definition)
+            throws SQLException {
         String sql = dialect == Dialect.MYSQL
                 ? "SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE()"
-                        + " AND table_name = 'rb_state' AND column_name = ?"
-                : "SELECT 1 FROM pragma_table_info('rb_state') WHERE name = ? COLLATE NOCASE";
+                        + " AND table_name = '" + table + "' AND column_name = ?"
+                : "SELECT 1 FROM pragma_table_info('" + table + "') WHERE name = ? COLLATE NOCASE";
         if (exists(c, sql, column)) {
             return;
         }
         try (Statement st = c.createStatement()) {
-            st.executeUpdate("ALTER TABLE rb_state ADD COLUMN " + column + " " + definition);
+            st.executeUpdate("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
         }
     }
 
@@ -405,8 +409,11 @@ public final class BazaarDatabase {
         }
     }
 
-    /** One stack waiting to go back to a seller who left while their sale was refused. */
-    public record PendingReturn(String itemId, byte[] stack) {
+    /**
+     * One stack waiting to go back to a seller who left while their sale was refused. {@code profile} is the
+     * profile it was taken from, or null when that is not known or there are none.
+     */
+    public record PendingReturn(String itemId, byte[] stack, UUID profile) {
     }
 
     /** Keeps stacks for a player who is not online to take them back. */
@@ -414,12 +421,13 @@ public final class BazaarDatabase {
         long now = System.currentTimeMillis();
         db.inTransaction(tx -> {
             try (PreparedStatement ps = tx.connection().prepareStatement(
-                    "INSERT INTO rb_returns (player, item_id, stack, ts) VALUES (?,?,?,?)")) {
+                    "INSERT INTO rb_returns (player, item_id, stack, ts, profile) VALUES (?,?,?,?,?)")) {
                 for (PendingReturn stack : stacks) {
                     ps.setString(1, player.toString());
                     ps.setString(2, stack.itemId());
                     ps.setBytes(3, stack.stack());
                     ps.setLong(4, now);
+                    ps.setString(5, stack.profile() == null ? null : stack.profile().toString());
                     ps.addBatch();
                 }
                 ps.executeBatch();
@@ -429,22 +437,45 @@ public final class BazaarDatabase {
     }
 
     /**
-     * Removes and returns everything kept for a player, in one transaction, so with servers sharing the
-     * database only one of them hands the stacks over. {@code beforeRemoval} sees each stack before the
-     * removal commits.
+     * Moves what is kept for {@code from}'s profile {@code fromProfile} to another player or profile. Doing it
+     * again changes nothing.
      */
-    public List<PendingReturn> takeReturns(UUID player, Consumer<PendingReturn> beforeRemoval) throws SQLException {
+    public int moveReturns(UUID from, UUID fromProfile, UUID to, UUID toProfile) throws SQLException {
+        return db.inTransaction(tx -> {
+            try (PreparedStatement ps = tx.connection().prepareStatement(
+                    "UPDATE rb_returns SET player = ?, profile = ? WHERE player = ? AND profile = ?")) {
+                ps.setString(1, to.toString());
+                ps.setString(2, toProfile.toString());
+                ps.setString(3, from.toString());
+                ps.setString(4, fromProfile.toString());
+                return ps.executeUpdate();
+            }
+        });
+    }
+
+    /**
+     * Removes and returns what is kept for a player, in one transaction, so with servers sharing the
+     * database only one of them hands the stacks over. {@code beforeRemoval} sees each stack before the
+     * removal commits. With {@code profile} given, stacks of the player's other profiles stay; null takes all.
+     */
+    public List<PendingReturn> takeReturns(UUID player, UUID profile, Consumer<PendingReturn> beforeRemoval)
+            throws SQLException {
         return db.inTransaction(tx -> {
             List<PendingReturn> out = new ArrayList<>();
             List<Long> ids = new ArrayList<>();
             String lock = db.dialect().forUpdate();
             try (PreparedStatement ps = tx.connection().prepareStatement(
-                    "SELECT id, item_id, stack FROM rb_returns WHERE player = ? ORDER BY id" + lock)) {
+                    "SELECT id, item_id, stack, profile FROM rb_returns WHERE player = ?"
+                            + (profile == null ? "" : " AND (profile IS NULL OR profile = ?)") + " ORDER BY id" + lock)) {
                 ps.setString(1, player.toString());
+                if (profile != null) {
+                    ps.setString(2, profile.toString());
+                }
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         ids.add(rs.getLong(1));
-                        out.add(new PendingReturn(rs.getString(2), rs.getBytes(3)));
+                        String of = rs.getString(4);
+                        out.add(new PendingReturn(rs.getString(2), rs.getBytes(3), of == null ? null : UUID.fromString(of)));
                     }
                 }
             }

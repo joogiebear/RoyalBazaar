@@ -20,6 +20,7 @@ import com.mystipixel.royalbazaar.hooks.LibreforgeTriggers;
 import com.mystipixel.royalbazaar.hooks.EcoHook;
 import com.mystipixel.royalbazaar.hooks.EcoShopHook;
 import com.mystipixel.royalbazaar.hooks.SkyblockGate;
+import com.mystipixel.royalbazaar.hooks.SkyblockProfiles;
 import com.mystipixel.royalbazaar.hooks.VaultHook;
 import com.mystipixel.royalbazaar.market.Curve;
 import com.mystipixel.royalbazaar.market.MarketItem;
@@ -194,6 +195,10 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         SkyblockGate skyblockGate = new SkyblockGate(getLogger());
         getServer().getPluginManager().registerEvents(skyblockGate, this);
         skyblockGate.registerIfEnabled(getServer().getPluginManager().getPlugin(SkyblockGate.SKYBLOCK));
+        SkyblockProfiles profiles = new SkyblockProfiles(this, service, messages);
+        service.profiles(profiles);
+        getServer().getPluginManager().registerEvents(profiles, this);
+        profiles.registerIfEnabled(getServer().getPluginManager().getPlugin(SkyblockGate.SKYBLOCK));
         this.menus = new MenuManager(this, config.files());
         itemNames.reload(new File(getDataFolder(), "lang"), getLogger());
         this.gui = new GuiManager(menus, market, service, eco, itemNames, messages);

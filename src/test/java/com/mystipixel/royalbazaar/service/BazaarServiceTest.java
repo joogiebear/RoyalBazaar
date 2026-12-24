@@ -987,8 +987,8 @@ class BazaarServiceTest {
         byte[] unreadable = {1};
         byte[] readable = {2};
         database.addReturns(player.getUniqueId(), List.of(
-                new BazaarDatabase.PendingReturn("ecoitem:gone", unreadable),
-                new BazaarDatabase.PendingReturn(item.id(), readable)));
+                new BazaarDatabase.PendingReturn("ecoitem:gone", unreadable, null),
+                new BazaarDatabase.PendingReturn(item.id(), readable, null)));
         ItemStack kept = stack(7, customMetadata);
         try (var stacks = mockStatic(ItemStack.class)) {
             stacks.when(() -> ItemStack.deserializeBytes(unreadable)).thenThrow(new IllegalArgumentException("unknown item"));
@@ -1006,9 +1006,9 @@ class BazaarServiceTest {
         byte[] custom = {2};
         byte[] unreadable = {3};
         database.addReturns(player.getUniqueId(), List.of(
-                new BazaarDatabase.PendingReturn("minecraft:wheat", wheat),
-                new BazaarDatabase.PendingReturn("ecoitem:gone", unreadable),
-                new BazaarDatabase.PendingReturn(item.id(), custom)));
+                new BazaarDatabase.PendingReturn("minecraft:wheat", wheat, null),
+                new BazaarDatabase.PendingReturn("ecoitem:gone", unreadable, null),
+                new BazaarDatabase.PendingReturn(item.id(), custom, null)));
         when(server.getPlayer(player.getUniqueId())).thenReturn(null);
         ItemStack wheatStack = stack(3, customMetadata);
         ItemStack customStack = stack(7, customMetadata);
@@ -1020,11 +1020,80 @@ class BazaarServiceTest {
             await(db.submit("wait for the returns", () -> null));
             await(db.submit("wait for the keep", () -> null));
         }
-        List<BazaarDatabase.PendingReturn> kept = database.takeReturns(player.getUniqueId(), stack -> { });
+        List<BazaarDatabase.PendingReturn> kept = database.takeReturns(player.getUniqueId(), null, stack -> { });
         assertEquals(List.of("minecraft:wheat", item.id()), kept.stream().map(BazaarDatabase.PendingReturn::itemId).toList());
         assertArrayEquals(wheat, kept.get(0).stack());
         assertArrayEquals(custom, kept.get(1).stack());
         verify(inventory, never()).addItem(any(ItemStack[].class));
+    }
+
+    // a profile the test can change, as RoyalSkyblock's switches and joins do
+    private AtomicReference<UUID> onProfile(UUID first) {
+        AtomicReference<UUID> active = new AtomicReference<>(first);
+        service.profiles(new Profiles() {
+            @Override
+            public boolean used() {
+                return true;
+            }
+
+            @Override
+            public UUID active(UUID player) {
+                return active.get();
+            }
+        });
+        return active;
+    }
+
+    @Test
+    void itemsOfARefusedSaleGoBackToTheProfileTheyCameFrom() throws SQLException {
+        UUID first = UUID.randomUUID();
+        AtomicReference<UUID> active = onProfile(first);
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(false);
+        ItemStack[] slots = storage.get();
+        for (ItemStack stack : slots) {
+            if (stack != null) when(stack.serializeAsBytes()).thenReturn(new byte[]{7});
+            if (stack != null) when(stack.clone()).thenReturn(stack);
+        }
+        CompletableFuture<TradeResult> sale = service.sell(player, item.id(), Long.MAX_VALUE);
+        assertTrue(service.trading(player.getUniqueId()));
+        active.set(UUID.randomUUID());
+        assertFalse(await(sale).ok());
+        await(db.submit("wait for the keep", () -> null));
+        await(db.submit("wait for the delivery to the other profile", () -> null));
+        verify(inventory, never()).addItem(any(ItemStack[].class));
+        assertFalse(service.trading(player.getUniqueId()));
+
+        active.set(null);
+        service.deliverReturns(player);     // still loading
+        await(db.submit("wait", () -> null));
+        verify(inventory, never()).addItem(any(ItemStack[].class));
+
+        active.set(first);
+        ItemStack kept = stack(14, customMetadata);
+        try (var stacks = mockStatic(ItemStack.class)) {
+            stacks.when(() -> ItemStack.deserializeBytes(any())).thenReturn(kept);
+            service.deliverReturns(player);
+            await(db.submit("wait for the returns", () -> null));
+        }
+        verify(inventory, atLeastOnce()).addItem(kept);
+        assertEquals(List.of(), database.takeReturns(player.getUniqueId(), null, stack -> { }));
+    }
+
+    @Test
+    void returnsAreKeptWhenTheProfileChangesBeforeTheyArrive() throws SQLException {
+        UUID first = UUID.randomUUID();
+        AtomicReference<UUID> active = onProfile(first);
+        database.addReturns(player.getUniqueId(), List.of(new BazaarDatabase.PendingReturn(item.id(), new byte[]{1}, first)));
+        ItemStack kept = stack(3, customMetadata);
+        try (var stacks = mockStatic(ItemStack.class)) {
+            stacks.when(() -> ItemStack.deserializeBytes(any())).thenReturn(kept);
+            service.deliverReturns(player);
+            active.set(UUID.randomUUID());
+            await(db.submit("wait for the returns", () -> null));
+            await(db.submit("wait for the keep", () -> null));
+        }
+        verify(inventory, never()).addItem(any(ItemStack[].class));
+        assertEquals(first, database.takeReturns(player.getUniqueId(), null, stack -> { }).getFirst().profile());
     }
 
     @Test
