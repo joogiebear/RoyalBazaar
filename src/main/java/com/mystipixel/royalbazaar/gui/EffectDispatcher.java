@@ -149,6 +149,9 @@ public final class EffectDispatcher {
     }
 
     static void sendFailure(MessageManager messages, Player player, TradeResult r) {
+        if (r.status() == TradeResult.Status.CANCELLED) {
+            return; // whoever cancelled it has told the player
+        }
         String reason = r.message() != null ? r.message() : messages.get("trade.reasons.generic", "Trade failed.");
         messages.send(player, "trade.failed", "&c{reason}", Map.of("reason", reason));
     }

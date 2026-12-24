@@ -49,6 +49,19 @@ class CommandAliasTest {
         verify(target).execute(sender, "shop", args);
     }
 
+    @Test void aRegisteredAliasNamesItsTargetSoNameBasedGatesSeeIt() {
+        when(target.getName()).thenReturn("bazaar");
+        ArgumentCaptor<Command> registered = ArgumentCaptor.forClass(Command.class);
+        // while the map registers it, the alias must not claim the target's name as a label of its own
+        when(map.register(anyString(), anyString(), registered.capture())).thenAnswer(i -> {
+            assertTrue(((Command) i.getArgument(2)).getAliases().isEmpty());
+            return true;
+        });
+        CommandAlias.registerAll(plugin, target, List.of("shop"));
+        assertEquals("shop", registered.getValue().getName());
+        assertEquals(List.of("bazaar"), registered.getValue().getAliases());
+    }
+
     @Test void aTakenOrInvalidLabelIsReported() {
         when(map.register(anyString(), anyString(), any())).thenReturn(false);
         CommandAlias.registerAll(plugin, target, List.of("taken", "two words"));
