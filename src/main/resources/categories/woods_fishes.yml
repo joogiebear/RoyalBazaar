@@ -55,6 +55,7 @@ groups:
     icon: "minecraft:brain_coral_block"
     order: 10
 
+# An item with linked_to shares one price with the item it names, times ratio, so the two can't drift apart.
 items:
   # Logs
   oak_log:
@@ -303,7 +304,8 @@ items:
   dried_kelp_block:
     item: "minecraft:dried_kelp_block"
     group: sea
-    base_price: 19.2      # 9x dried kelp
+    linked_to: "minecraft:dried_kelp"
+    ratio: 9
   seagrass:
     item: "minecraft:seagrass"
     group: sea

@@ -52,6 +52,7 @@ groups:
     icon: "minecraft:beacon"
     order: 8
 
+# An item with linked_to shares one price with the item it names, times ratio, so the two can't drift apart.
 items:
   # Nether
   nether_brick:
@@ -85,9 +86,8 @@ items:
   netherite_block:
     item: "minecraft:netherite_block"
     group: netherite
-    base_price: 27000.0   # 9x ingot
-    ceiling_pct: 4.0
-    elasticity: 500
+    linked_to: "minecraft:netherite_ingot"
+    ratio: 9
   netherite_upgrade_smithing_template:
     item: "minecraft:netherite_upgrade_smithing_template"
     group: netherite
@@ -149,7 +149,8 @@ items:
   amethyst_block:
     item: "minecraft:amethyst_block"
     group: amethyst
-    base_price: 104.0     # 4 shards
+    linked_to: "minecraft:amethyst_shard"
+    ratio: 4
   amethyst_cluster:
     item: "minecraft:amethyst_cluster"
     group: amethyst

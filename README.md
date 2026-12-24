@@ -200,8 +200,20 @@ A linked item needs no `base_price`; its base, limits, elasticity and reversion 
 `spread`, `trade_mode`, `group`, `display` and `sell_all` stay its own. Trading either one moves both, and
 freezing or setting the price of either one does so for both. With the EcoShop guard on, the shared price stays
 inside EcoShop's prices for every item in the family. The other item can be in any category but can't be linked
-itself: link the whole family to one item. Nothing is linked by default. If you remove a link later, the item goes
-back to the price and freeze it had before; `/bz admin reset <item>` starts it at its base price instead.
+itself: link the whole family to one item. If you remove a link later, the item goes back to the price and freeze it
+had before; `/bz admin reset <item>` starts it at its base price instead.
+
+The shipped categories link every item to its storage block (and nuggets to their ingot). Category files are never
+changed on a server that already has them, so add the links there yourself: replace the block's `base_price` with
+`linked_to` and `ratio`, then run `/bazaar reload`. These are the shipped ones:
+
+| linked to | items (ratio) |
+|---|---|
+| `iron_ingot`, `gold_ingot` | block (9), nugget (0.111111111111) |
+| `raw_iron`, `copper_ingot`, `coal`, `redstone`, `lapis_lazuli`, `emerald`, `diamond`, `netherite_ingot` | block (9) |
+| `wheat`, `slime_ball`, `dried_kelp`, `bone_meal` | `hay_block`, `slime_block`, `dried_kelp_block`, `bone_block` (9) |
+| `melon_slice`, `nether_wart`, `ice` | `melon`, `nether_wart_block`, `packed_ice` (9) |
+| `quartz`, `glowstone_dust`, `clay_ball`, `snowball`, `amethyst_shard` | their block (4) |
 
 ### Buy-only and sell-only items
 
