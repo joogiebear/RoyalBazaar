@@ -7,6 +7,11 @@ default-category: ""
 # skipped) or replaced; both log a warning. Restart to apply.
 command-aliases: []
 
+# How money is written in the menus and messages, e.g. "%amount% coins", "€%amount%" or "&6%amount%⛃". It takes the
+# place of the $ in front of a price in gui/*.yml and messages.yml, also in files from before this setting.
+# Lines where you wrote something else instead of the $ keep your own text. /bazaar reload applies it.
+currency: "$%amount%"
+
 # Items are configured in categories/*.yml, menus in gui/*.yml (EcoMenus-style layouts).
 
 gui:
@@ -23,6 +28,10 @@ engine:
   # How long price history and the trade log are kept, in days. Older rows are deleted after each
   # new snapshot. 0 = keep everything (the tables grow without bound).
   history-retention-days: 30
+  # After this many days the price history is thinned to one point an hour (the hour's lowest and highest price
+  # also stay for a week, for the week range in the menus). This makes the database much smaller; what is
+  # thinned out does not come back. 0 = keep every snapshot.
+  history-full-days: 2
   # Smoothing for the trend arrow (0..1). Lower = smoother, slower to flip.
   trend-ema-alpha: 0.2
 
@@ -42,6 +51,9 @@ trading:
     confirm: false
     # Never sell what is in the hotbar.
     skip-hotbar: false
+    # With RoyalSacks: also sell what is in the player's sacks. A menu button can choose for itself with
+    # "sacks: true", "false" or "only" under the args of rbazaar_sell_all.
+    include-sacks: false
   # Keep every item EcoShop also trades inside EcoShop's buy/sell range (spread included), even
   # without npc_floor / npc_ceiling. Outside it, players can buy from one and sell to the other at a
   # profit. Turn off only if the two shops deliberately disagree.

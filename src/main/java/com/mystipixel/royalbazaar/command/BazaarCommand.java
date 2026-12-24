@@ -12,6 +12,7 @@ import com.mystipixel.royalbazaar.market.PricingEngine;
 import com.mystipixel.royalbazaar.market.TradeSide;
 import com.mystipixel.royalbazaar.service.BazaarMarketService;
 import com.mystipixel.royalbazaar.service.BazaarService;
+import com.mystipixel.royalbazaar.service.SellSource;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
@@ -116,6 +117,7 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
         }
         Collection<MarketItem> scope;
         String what;
+        SellSource source = service.sellAllSource();
         if (args.length >= 2) {
             CategoryConfig cat = market.category(args[1].toLowerCase());
             if (cat == null) {
@@ -127,17 +129,18 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
             what = cat.displayName();
         } else {
             scope = market.all();
-            what = plugin.messages().get("sell-all.scope-inventory", "your inventory");
+            what = EffectDispatcher.scopeName(plugin.messages(), source);
         }
         if (service.config().sellAllConfirm()) {
             String category = args.length >= 2 ? args[1].toLowerCase() : null;
-            if (!gui.openSellAll(player, what, scope.stream().map(MarketItem::id).toList(), category, null, 1)) {
+            if (!gui.openSellAll(player, what, scope.stream().map(MarketItem::id).toList(), source, category,
+                    null, 1)) {
                 plugin.messages().send(player, "sell-all.nothing", "&eNothing in {scope} could be sold here.",
                         Map.of("scope", what));
             }
             return;
         }
-        service.sellAll(player, scope).thenAccept(result ->
+        service.sellAll(player, scope, source).thenAccept(result ->
                 EffectDispatcher.sendSellAllSummary(plugin.messages(), player, what, result));
     }
 

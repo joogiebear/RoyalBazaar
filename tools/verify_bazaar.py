@@ -253,7 +253,7 @@ def parse_scalar(raw):
 
 def load_shipped(cat_dir):
     """minecraft id -> {key, file, base, spread, floor_pct, trade_mode} per vanilla item listed in cat_dir."""
-    shipped = {}
+    shipped, links = {}, []
     for path in sorted(glob.glob(os.path.join(cat_dir, '*.yml'))):
         defaults, items, section, current = {}, {}, None, None
         for line in open(path, encoding='utf-8'):
@@ -271,13 +271,21 @@ def load_shipped(cat_dir):
                 current[key] = parse_scalar(value)
         for key, it in items.items():
             item = str(it.get('item', ''))
-            if not item.startswith('minecraft:') or not isinstance(it.get('base_price'), float):
+            linked = 'linked_to' in it
+            if not item.startswith('minecraft:') or not (linked or isinstance(it.get('base_price'), float)):
                 continue
+            if linked:
+                links.append((strip_ns(item), strip_ns(it['linked_to']), it.get('ratio', 1.0)))
             shipped[strip_ns(item)] = {
-                'key': key, 'file': os.path.basename(path), 'base': it['base_price'],
+                'key': key, 'file': os.path.basename(path), 'base': it.get('base_price'),
                 'spread': it.get('spread', defaults.get('spread', 0.05)),
                 'floor_pct': it.get('floor_pct', defaults.get('floor_pct', 0.4)),
                 'trade_mode': it.get('trade_mode', defaults.get('trade_mode', 'both'))}
+    # as MarketManager does: a linked item takes the base and limits of the one it names
+    for item, target, ratio in links:
+        if target not in shipped or shipped[target]['base'] is None:
+            raise SystemExit(f'{item} is linked to {target}, which is not listed with a price of its own')
+        shipped[item].update(base=shipped[target]['base'] * ratio, floor_pct=shipped[target]['floor_pct'])
     return shipped
 
 

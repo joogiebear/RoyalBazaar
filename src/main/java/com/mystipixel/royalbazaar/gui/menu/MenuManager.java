@@ -1,5 +1,6 @@
 package com.mystipixel.royalbazaar.gui.menu;
 
+import com.mystipixel.royalbazaar.config.Currency;
 import com.mystipixel.royalbazaar.config.YamlFiles;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -7,18 +8,21 @@ import org.bukkit.plugin.java.JavaPlugin;
 import java.io.File;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /** Loads (and, on first run, writes out) every {@code gui/*.yml} template. Reloadable. */
 public final class MenuManager {
 
     private final JavaPlugin plugin;
     private final YamlFiles files;
+    private final Supplier<String> currency;
     private final StringBuilder text = new StringBuilder();
     private final Map<String, MenuTemplate> byId = new LinkedHashMap<>();
 
-    public MenuManager(JavaPlugin plugin, YamlFiles files) {
+    public MenuManager(JavaPlugin plugin, YamlFiles files, Supplier<String> currency) {
         this.plugin = plugin;
         this.files = files;
+        this.currency = currency;
         reload();
     }
 
@@ -40,7 +44,7 @@ public final class MenuManager {
         if (!new File(plugin.getDataFolder(), path).exists()) {
             plugin.saveResource(path, false);
         }
-        YamlConfiguration menu = files.read(path);
+        YamlConfiguration menu = Currency.apply(currency.get(), files.read(path));
         text.append(menu.saveToString());
         return MenuTemplate.load(menu, defaultTitle, defaultRows);
     }

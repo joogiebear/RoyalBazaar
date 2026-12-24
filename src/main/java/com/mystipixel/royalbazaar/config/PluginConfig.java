@@ -89,6 +89,11 @@ public final class PluginConfig {
         return config.yaml().getInt("engine.history-retention-days", 30);
     }
 
+    /** Days every snapshot is kept before the history is thinned to one point an hour. 0 or less never thins it. */
+    public int fullHistoryDays() {
+        return config.yaml().getInt("engine.history-full-days", 2);
+    }
+
     public double emaAlpha() {
         return config.yaml().getDouble("engine.trend-ema-alpha", 0.2);
     }
@@ -142,6 +147,11 @@ public final class PluginConfig {
         return Bukkit.getPluginManager().getPlugin(MAYORS) != null;
     }
 
+    /** How money is written in menus and messages, see {@link Currency}. */
+    public String currency() {
+        return config.yaml().getString("currency", Currency.DEFAULT);
+    }
+
     /** How often the prices on open product and buy menus are updated. 0 or less turns that off. */
     public long menuRefreshTicks() {
         return Math.max(0L, config.yaml().getLong("gui.refresh-seconds", 2L) * 20L);
@@ -164,6 +174,11 @@ public final class PluginConfig {
     /** Whether "sell all" shows what it is about to sell and waits for a click. */
     public boolean sellAllConfirm() {
         return config.yaml().getBoolean("trading.sell-all.confirm", false);
+    }
+
+    /** Whether "sell all" also sells what is in the player's sacks (RoyalSacks). */
+    public boolean sellAllIncludesSacks() {
+        return config.yaml().getBoolean("trading.sell-all.include-sacks", false);
     }
 
     /** Whether "sell all" leaves the hotbar alone. */

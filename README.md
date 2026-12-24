@@ -200,8 +200,20 @@ A linked item needs no `base_price`; its base, limits, elasticity and reversion 
 `spread`, `trade_mode`, `group`, `display` and `sell_all` stay its own. Trading either one moves both, and
 freezing or setting the price of either one does so for both. With the EcoShop guard on, the shared price stays
 inside EcoShop's prices for every item in the family. The other item can be in any category but can't be linked
-itself: link the whole family to one item. Nothing is linked by default. If you remove a link later, the item goes
-back to the price and freeze it had before; `/bz admin reset <item>` starts it at its base price instead.
+itself: link the whole family to one item. If you remove a link later, the item goes back to the price and freeze it
+had before; `/bz admin reset <item>` starts it at its base price instead.
+
+The shipped categories link every item to its storage block (and nuggets to their ingot). Category files are never
+changed on a server that already has them, so add the links there yourself: replace the block's `base_price` with
+`linked_to` and `ratio`, then run `/bazaar reload`. These are the shipped ones:
+
+| linked to | items (ratio) |
+|---|---|
+| `iron_ingot`, `gold_ingot` | block (9), nugget (0.111111111111) |
+| `raw_iron`, `copper_ingot`, `coal`, `redstone`, `lapis_lazuli`, `emerald`, `diamond`, `netherite_ingot` | block (9) |
+| `wheat`, `slime_ball`, `dried_kelp`, `bone_meal` | `hay_block`, `slime_block`, `dried_kelp_block`, `bone_block` (9) |
+| `melon_slice`, `nether_wart`, `ice` | `melon`, `nether_wart_block`, `packed_ice` (9) |
+| `quartz`, `glowstone_dust`, `clay_ball`, `snowball`, `amethyst_shard` | their block (4) |
 
 ### Buy-only and sell-only items
 
@@ -250,6 +262,26 @@ settings hold it back; all are off by default:
 - `trading.sell-all.skip-hotbar` in `config.yml` never sells what is in the hotbar.
 - `trading.sell-all.confirm` first opens a screen (`gui/bazaar_sell_all.yml`) with the items, amounts and
   total, and sells only those after a click.
+
+### Selling sacks
+
+With RoyalSacks (a version after 2026.52.0), `trading.sell-all.include-sacks: true` in `config.yml` makes Sell All and `/bazaar sellall` sell what
+is in the player's sacks as well (off by default). `sell_all: false` and the confirm screen count for sacks too. For a
+button of its own, add one to `gui/bazaar_category.yml`; `sacks` can be `only`, `true` or `false`, whatever the setting:
+
+```yaml
+  - item: bundle name:"&aSell Sacks"
+    lore:
+      - "&7Sells what is in your sacks."
+    row: 6
+    column: 7
+    left-click:
+      - id: rbazaar_sell_all
+        args:
+          sacks: only
+```
+
+Items go straight from the sacks of the profile the player is on. If a sale doesn't go through they are put back there.
 
 ### The spread is your inflation sink
 
@@ -413,10 +445,22 @@ button behaves correctly however the player arrived.
 `%rbazaar_sell_value_64%` `%rbazaar_sell_value_all%` `%rbazaar_held_amount%` `%rbazaar_trend%`
 `%rbazaar_change_24h%` `%rbazaar_volume_24h%` `%rbazaar_spread_pct%`
 `%rbazaar_category%` `%rbazaar_category_id%` `%rbazaar_group%` `%rbazaar_group_name%`
-`%rbazaar_trade_mode%` `%rbazaar_sell_tax_pct%` `%rbazaar_sparkline_24h%` (the last 24 hours as a small graph)
+`%rbazaar_trade_mode%` `%rbazaar_sell_tax_pct%` `%rbazaar_sparkline_24h%` `%rbazaar_sparkline_7d%` `%rbazaar_sparkline_30d%`
+(the price over that time as a small graph; the longest needs `history-retention-days` of 30 or more)
 
 A fixed slot can also set `disabled-item:` and `disabled-lore:`. They replace the slot's item and lore
 when every buy or sell action on it is turned off by the item's `trade_mode`.
+
+### Currency
+
+Prices show a `$` by default. `currency` in `config.yml` changes that in every menu and message at once:
+
+```yaml
+currency: "%amount% coins"      # or "€%amount%", or "" for the bare number
+```
+
+It takes the place of a `$` written directly in front of a placeholder (`$%rbazaar_buy_price%` in a menu, `${total}` in
+`messages.yml`), so files from before this setting follow it too. A line where you wrote something else keeps your text.
 
 ### Searching in other languages
 

@@ -7,6 +7,7 @@ import com.mystipixel.royalbazaar.market.TradeResult;
 import com.mystipixel.royalbazaar.market.TradeSide;
 import com.mystipixel.royalbazaar.message.MessageManager;
 import com.mystipixel.royalbazaar.service.BazaarService;
+import com.mystipixel.royalbazaar.service.SellSource;
 import com.mystipixel.royalbazaar.util.Text;
 import org.bukkit.Sound;
 import org.bukkit.entity.Player;
@@ -71,7 +72,8 @@ public final class EffectDispatcher {
             case "rbazaar_sell" -> trade(player, e, false);
             case "rbazaar_buy_prompt" -> prompt.begin(player, e.argString("item", null), true);
             case "rbazaar_sell_prompt" -> prompt.begin(player, e.argString("item", null), false);
-            case "rbazaar_sell_all" -> sellAll(player, e.argString("scope", "category"));
+            case "rbazaar_sell_all" -> sellAll(player, e.argString("scope", "category"),
+                    SellSource.parse(e.argString("sacks", null), service.sellAllSource()));
             case "rbazaar_sell_all_confirm" -> confirmSellAll(player);
             case "rbazaar_open_history" -> gui.openHistory(player);
             case "rbazaar_open_trends" -> gui.openTrends(player);
@@ -159,7 +161,7 @@ public final class EffectDispatcher {
 
     // sells the whole inventory everywhere except inside a group, where it narrows to that group;
     // scope: all forces the whole inventory there too
-    private void sellAll(Player player, String scope) {
+    private void sellAll(Player player, String scope, SellSource source) {
         OpenView view = gui.viewOf(player);
         String categoryId = view == null ? null : view.categoryId();
         String groupId = view == null ? null : view.groupId();
@@ -171,17 +173,17 @@ public final class EffectDispatcher {
             what = messages.get("sell-all.scope-group", "this group");
         } else {
             items = market.all();
-            what = messages.get("sell-all.scope-inventory", "your inventory");
+            what = scopeName(messages, source);
         }
         if (service.config().sellAllConfirm()) {
             List<String> ids = items.stream().map(MarketItem::id).toList();
-            if (!gui.openSellAll(player, what, ids, categoryId, groupId, 1)) {
+            if (!gui.openSellAll(player, what, ids, source, categoryId, groupId, 1)) {
                 messages.send(player, "sell-all.nothing", "&eNothing in {scope} could be sold here.",
                         Map.of("scope", what));
             }
             return;
         }
-        service.sellAll(player, items).thenAccept(result -> {
+        service.sellAll(player, items, source).thenAccept(result -> {
             sendSellAllSummary(messages, player, what, result);
             gui.refresh(player);
         });
@@ -193,13 +195,22 @@ public final class EffectDispatcher {
         if (view == null || view.sellAll() == null) {
             return;
         }
-        service.sellAll(player, view.sellAll().shown()).thenAccept(result -> {
+        service.sellAll(player, view.sellAll().shown(), view.sellAll().shownStored()).thenAccept(result -> {
             sendSellAllSummary(messages, player, view.sellAll().name(), result);
             OpenView now = gui.viewOf(player);
             if (now != null && now.sellAll() != null) {
                 gui.openParent(player, now);
             }
         });
+    }
+
+    /** {scope} for a sell-all of everything. */
+    public static String scopeName(MessageManager messages, SellSource source) {
+        return switch (source) {
+            case INVENTORY -> messages.get("sell-all.scope-inventory", "your inventory");
+            case SACKS -> messages.get("sell-all.scope-sacks", "your sacks");
+            case BOTH -> messages.get("sell-all.scope-both", "your inventory and sacks");
+        };
     }
 
     /** Also used by /bazaar sellall. {@code scope} fills {scope} in sell-all.nothing. */
@@ -214,7 +225,7 @@ public final class EffectDispatcher {
                     Map.of("scope", scope));
         } else {
             messages.send(player, "sell-all.done",
-                    "&aSold &f{units}&a from &f{items}&a item type(s) for &6{proceeds}&a.",
+                    "&aSold &f{units}&a from &f{items}&a item type(s) for &6${proceeds}&a.",
                     Map.of("units", String.valueOf(result.units()),
                             "items", String.valueOf(result.distinctItems()),
                             "proceeds", String.format("%,.2f", result.proceeds())));
@@ -327,7 +338,8 @@ public final class EffectDispatcher {
     private void turnPage(Player player, int page) {
         OpenView view = gui.viewOf(player);
         if (view != null && view.sellAll() != null) {
-            gui.openSellAll(player, view.sellAll().name(), view.sellAll().ids(), view.categoryId(), view.groupId(), page);
+            gui.openSellAll(player, view.sellAll().name(), view.sellAll().ids(), view.sellAll().source(),
+                    view.categoryId(), view.groupId(), page);
         } else if (view != null && view.history() != null) {
             gui.openHistory(player, view.history(), page);
         } else if (view != null && view.query() != null) {

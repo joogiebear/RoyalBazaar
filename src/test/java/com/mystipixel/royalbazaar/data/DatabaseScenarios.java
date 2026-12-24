@@ -13,6 +13,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -83,18 +84,43 @@ abstract class DatabaseScenarios {
     @Test
     void keptReturnsAreHandedOverOnceAcrossServers() throws Exception {
         UUID seller = UUID.randomUUID();
-        a.addReturns(seller, List.of(new BazaarDatabase.PendingReturn("minecraft:wheat", new byte[]{1, 2, 3}),
-                new BazaarDatabase.PendingReturn("minecraft:wheat", new byte[]{4})));
-        assertThrows(IllegalStateException.class, () -> b.takeReturns(seller, stack -> {
+        a.addReturns(seller, List.of(new BazaarDatabase.PendingReturn("minecraft:wheat", new byte[]{1, 2, 3}, null),
+                new BazaarDatabase.PendingReturn("minecraft:wheat", new byte[]{4}, null)));
+        assertThrows(IllegalStateException.class, () -> b.takeReturns(seller, null, stack -> {
             throw new IllegalStateException("not logged");
         }));
         List<String> seen = new ArrayList<>();
-        List<BazaarDatabase.PendingReturn> first = b.takeReturns(seller, stack -> seen.add(stack.itemId()));
+        List<BazaarDatabase.PendingReturn> first = b.takeReturns(seller, null, stack -> seen.add(stack.itemId()));
         assertEquals(List.of("minecraft:wheat", "minecraft:wheat"), seen, "kept until every stack was seen");
         assertEquals(2, first.size());
         assertArrayEquals(new byte[]{1, 2, 3}, first.get(0).stack());
-        assertEquals(0, a.takeReturns(seller, stack -> { }).size(), "taken once, by one server");
-        assertEquals(0, a.takeReturns(PLAYER, stack -> { }).size());
+        assertEquals(0, a.takeReturns(seller, null, stack -> { }).size(), "taken once, by one server");
+        assertEquals(0, a.takeReturns(PLAYER, null, stack -> { }).size());
+    }
+
+    @Test
+    void keptReturnsWaitForTheProfileTheyCameFrom() throws Exception {
+        UUID seller = UUID.randomUUID();
+        UUID mine = UUID.randomUUID();
+        UUID other = UUID.randomUUID();
+        UUID heir = UUID.randomUUID();
+        a.addReturns(seller, List.of(new BazaarDatabase.PendingReturn("minecraft:wheat", new byte[]{1}, mine),
+                new BazaarDatabase.PendingReturn("minecraft:coal", new byte[]{2}, null)));
+        assertEquals(List.of("minecraft:coal"), ids(b.takeReturns(seller, other, stack -> { })),
+                "only what was kept before profiles were recorded");
+        List<BazaarDatabase.PendingReturn> back = b.takeReturns(seller, mine, stack -> { });
+        assertEquals(List.of("minecraft:wheat"), ids(back));
+        assertEquals(mine, back.getFirst().profile());
+
+        a.addReturns(seller, back);
+        assertEquals(1, a.moveReturns(seller, mine, heir, other));
+        assertEquals(0, a.moveReturns(seller, mine, heir, other), "safe to repeat");
+        assertEquals(List.of(), ids(b.takeReturns(seller, mine, stack -> { })));
+        assertEquals(List.of("minecraft:wheat"), ids(b.takeReturns(heir, null, stack -> { })), "null takes every profile's");
+    }
+
+    private static List<String> ids(List<BazaarDatabase.PendingReturn> stacks) {
+        return stacks.stream().map(BazaarDatabase.PendingReturn::itemId).toList();
     }
 
     @Test
@@ -284,6 +310,45 @@ abstract class DatabaseScenarios {
         assertTrue(a.snapshotIfDue(ids, 102 * day, 60_000));
         a.prune(100 * day, () -> false);
         assertEquals(3, count(a, "rb_history"));
+    }
+
+    @Test
+    void oldHistoryIsThinnedToOnePointAnHourAndTheWeekKeepsItsExtremes() throws SQLException {
+        long hour = 60L * 60 * 1000;
+        long start = 1_000 * 24 * hour;
+        // 12 snapshots an hour: 10, 11, ... with a dip in the 6th and a peak in the 9th of every hour, two items
+        try (Connection c = a.dataSource().getConnection();
+             PreparedStatement ps = c.prepareStatement("INSERT INTO rb_history VALUES (?,?,?)")) {
+            c.setAutoCommit(false);
+            for (String id : List.of(WHEAT.id(), LOOSE.id())) {
+                for (int i = 0; i < 12 * 48; i++) {
+                    if (i / 12 >= 20 && i / 12 < 30) {
+                        continue;                       // the server was off
+                    }
+                    ps.setString(1, id);
+                    ps.setLong(2, start + i * hour / 12);
+                    ps.setDouble(3, i % 12 == 5 ? 4 : i % 12 == 8 ? 30 : 10);
+                    ps.addBatch();
+                }
+            }
+            ps.executeBatch();
+            c.commit();
+        }
+        Map<String, double[]> before = a.weekStats(start);
+        Map<String, double[]> graph = a.priceSteps(start, 24 * hour, 2);
+        long until = start + 40 * hour;
+        assertEquals(start, a.thinHistory(0, until, true, () -> true), "stopped before the first piece");
+        assertEquals(until, a.thinHistory(0, until, true, () -> false));
+        assertEquals(2 * (30 * 3 + 8 * 12), count(a, "rb_history"));
+        assertEquals(until, b.thinHistory(0, until, true, () -> false), "nothing left to do");
+        assertEquals(2 * (30 * 3 + 8 * 12), count(a, "rb_history"));
+        assertArrayEquals(graph.get(WHEAT.id()), a.priceSteps(start, 24 * hour, 2).get(WHEAT.id()), "the same graph");
+        before.forEach((id, week) -> assertArrayEquals(week, assertDoesNotThrow(() -> a.weekStats(start)).get(id)));
+
+        assertEquals(until, a.thinHistory(0, until, false, () -> false));
+        assertEquals(2 * (30 + 8 * 12), count(a, "rb_history"));
+        assertEquals(10, a.earliestMidSince(start).get(WHEAT.id()));
+        assertArrayEquals(graph.get(WHEAT.id()), a.priceSteps(start, 24 * hour, 2).get(WHEAT.id()));
     }
 
     @Test
