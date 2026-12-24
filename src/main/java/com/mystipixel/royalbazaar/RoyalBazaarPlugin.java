@@ -273,7 +273,14 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         }
         // trades already started finish: refunds, payouts and their database steps
         if (db != null) {
+            if (service != null) {
+                service.finishStorageTakes(mainQueue::drain, Duration.ofSeconds(5));
+            }
             mainQueue.finish(db, Duration.ofSeconds(10));
+            if (service != null) {
+                service.stopped();
+                mainQueue.drain();
+            }
         }
         if (database != null) {
             database.close();

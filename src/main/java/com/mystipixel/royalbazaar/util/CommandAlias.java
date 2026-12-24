@@ -74,15 +74,15 @@ public final class CommandAlias extends Command {
             }
             Command previous = map.getCommand(label);
             CommandAlias alias = new CommandAlias(label, target);
-            if (!map.register(label, prefix, alias)) {
+            boolean won = map.register(label, prefix, alias);
+            alias.registered = true; // also when only /prefix:label reaches it
+            if (!won) {
                 plugin.getLogger().warning("Command alias /" + label + " is taken by another command; only /"
                         + prefix + ":" + label + " opens this one.");
             } else if (previous != null) {
                 plugin.getLogger().warning("Command alias /" + label + " replaces the mapping of /" + previous.getName() + ".");
-                alias.registered = true;
                 registered.put(label, alias);
             } else {
-                alias.registered = true;
                 registered.put(label, alias);
             }
         }
