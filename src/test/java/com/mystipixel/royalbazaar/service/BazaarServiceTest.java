@@ -56,6 +56,7 @@ class BazaarServiceTest {
             100, 0.05, 1000, 0.01, 1, 1000, TradeMode.BOTH);
     private final MainQueue main = new MainQueue(task -> { });
     private final Server server = mock(Server.class);
+    private final InventorySaver saver = mock(InventorySaver.class);
 
     @TempDir
     Path dir;
@@ -72,7 +73,8 @@ class BazaarServiceTest {
         database.seed(List.of(item.curve(), stoneBricks(TradeMode.BUY_ONLY).curve()));
         db = new DbExecutor("BazaarServiceTest", main, LOG);
         PriceRefresher prices = new PriceRefresher(market, database, db);
-        service = new BazaarService(market, database, db, prices, vault, eco, guard, config, messages, LOG);
+        service = new BazaarService(market, database, db, prices, vault, eco, guard, config, messages, LOG,
+                id -> 1.0, saver);
         when(messages.get(anyString(), anyString())).thenAnswer(i -> i.getArgument(1));
         when(market.get(item.id())).thenReturn(item);
         when(player.getInventory()).thenReturn(inventory);
@@ -214,6 +216,39 @@ class BazaarServiceTest {
         assertEquals(1, loggedTrades());
         verify(vault).deposit(player, quote);
         verify(guard).observe(player, TradeSide.SELL, item.id(), 8, quote);
+    }
+
+    @Test
+    void completedSaleSavesTheSellersInventory() {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        assertTrue(await(service.sell(player, item.id(), 8)).ok());
+        verify(saver).save(player);
+    }
+
+    @Test
+    void refusedSaleDoesNotSave() {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(false);
+        assertFalse(await(service.sell(player, item.id(), 8)).ok());
+        verify(saver, never()).save(any());
+    }
+
+    @Test
+    void sellAllSavesAfterEachSale() {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        var result = await(service.sellAll(player, List.of(item)));
+        assertEquals(1, result.distinctItems());
+        verify(saver, times(1)).save(player);
+        // a later single sale still saves on its own
+        storage.set(new ItemStack[] { stack(5, customMetadata), null, null });
+        assertTrue(await(service.sell(player, item.id(), 5)).ok());
+        verify(saver, times(2)).save(player);
+    }
+
+    @Test
+    void sellAllThatSoldNothingDoesNotSave() {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(false);
+        assertTrue(await(service.sellAll(player, List.of(item))).soldNothing());
+        verify(saver, never()).save(any());
     }
 
     @Test
@@ -459,6 +494,7 @@ class BazaarServiceTest {
         verify(vault).withdraw(player, cost);
         verify(vault, never()).deposit(any(), anyDouble());
         verify(inventory).addItem(any(ItemStack[].class));
+        verify(saver).save(player);
     }
 
     @Test
@@ -493,7 +529,7 @@ class BazaarServiceTest {
 
     private BazaarService withModifier(double modifier) {
         return new BazaarService(market, database, db, new PriceRefresher(market, database, db), vault, eco,
-                guard, config, messages, LOG, id -> modifier);
+                guard, config, messages, LOG, id -> modifier, saver);
     }
 
     @Test
@@ -674,7 +710,7 @@ class BazaarServiceTest {
             await(db.submit("wait for the returns", () -> null));
         }
         verify(inventory).addItem(kept);
-        verify(player).saveData();
+        verify(saver).save(player);
     }
 
     @Test

@@ -6,6 +6,7 @@ import com.mystipixel.royalbazaar.data.BazaarDatabase;
 import com.mystipixel.royalbazaar.data.BazaarDatabase.TradeOutcome;
 import com.mystipixel.royalbazaar.hooks.EconGuardHook;
 import com.mystipixel.royalbazaar.hooks.EcoHook;
+import com.mystipixel.royalbazaar.hooks.InventorySaver;
 import com.mystipixel.royalbazaar.hooks.VaultHook;
 import com.mystipixel.royalbazaar.market.Curve;
 import com.mystipixel.royalbazaar.market.MarketItem;
@@ -56,6 +57,7 @@ public final class BazaarService {
     // RoyalMayors' bazaar_spread multiplier for a player, 1.0 without it; read on the main thread only
     private final ToDoubleFunction<UUID> spreadModifier;
     private volatile TradeGate gate = TradeGate.OPEN;
+    private final InventorySaver saver;
     // one trade (or sell-all run) per player at a time, so a double click can't spend the same quote twice
     private final BusyGuard<UUID> busy = new BusyGuard<>();
     private volatile boolean closed;
@@ -69,6 +71,14 @@ public final class BazaarService {
     public BazaarService(MarketManager market, BazaarDatabase database, DbExecutor db, PriceRefresher prices,
                          VaultHook vault, EcoHook eco, EconGuardHook guard, PluginConfig config,
                          MessageManager messages, Logger logger, ToDoubleFunction<UUID> spreadModifier) {
+        this(market, database, db, prices, vault, eco, guard, config, messages, logger, spreadModifier,
+                new InventorySaver(logger));
+    }
+
+    public BazaarService(MarketManager market, BazaarDatabase database, DbExecutor db, PriceRefresher prices,
+                         VaultHook vault, EcoHook eco, EconGuardHook guard, PluginConfig config,
+                         MessageManager messages, Logger logger, ToDoubleFunction<UUID> spreadModifier,
+                         InventorySaver saver) {
         this.market = market;
         this.database = database;
         this.db = db;
@@ -80,6 +90,7 @@ public final class BazaarService {
         this.messages = messages;
         this.logger = logger;
         this.spreadModifier = spreadModifier;
+        this.saver = saver;
     }
 
     public PluginConfig config() {
@@ -378,7 +389,7 @@ public final class BazaarService {
         }
         giveItems(buyer, itemId, maxStack, (int) qty);
         // so a crash before the next autosave can't keep the money paid and lose the items, or the reverse
-        buyer.saveData();
+        saver.save(buyer);
         recordLocally(buyer, itemId, TradeSide.BUY, qty, charge);
         return CompletableFuture.completedFuture(TradeResult.ok(TradeSide.BUY, itemId, qty, charge));
     }
@@ -463,6 +474,7 @@ public final class BazaarService {
         for (MarketItem listed : scope) {
             ids.add(listed.id());
         }
+        UUID owner = player.getUniqueId();
         CompletableFuture<SellAllResult> run = CompletableFuture.completedFuture(new SellAllResult(0, 0, 0, 0));
         for (String id : ids) {
             run = run.thenCompose(sofar -> {
@@ -480,7 +492,6 @@ public final class BazaarService {
                 return startSell(current, id, Long.MAX_VALUE).thenApply(sofar::plus);
             });
         }
-        UUID owner = player.getUniqueId();
         return run.handle((result, failure) -> {
             busy.exit(owner);
             if (failure == null) {
@@ -565,8 +576,9 @@ public final class BazaarService {
         }
         Player seller = live(player);
         if (seller != null) {
-            // so a crash before the next autosave can't bring the sold items back
-            seller.saveData();
+            // so a crash before the next autosave can't bring the sold items back; on RoyalSkyblock the saves of
+            // a sell-all fold into one a second
+            saver.save(seller);
         }
         recordLocally(player, itemId, TradeSide.SELL, qty, proceeds);
         return CompletableFuture.completedFuture(TradeResult.ok(TradeSide.SELL, itemId, qty, proceeds));
@@ -667,7 +679,7 @@ public final class BazaarService {
                             current.getWorld().dropItemNaturally(current.getLocation(), drop);
                         }
                     }
-                    current.saveData();
+                    saver.save(current);
                     logger.info("Returned " + count + " item(s) to " + current.getName()
                             + " from a bazaar sale that was refused after they left.");
                     messages.send(current, "trade.returned-while-away",
