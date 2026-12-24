@@ -141,6 +141,11 @@ public final class PluginConfig {
         return Bukkit.getPluginManager().getPlugin(MAYORS) != null;
     }
 
+    /** How often the prices on open product and buy menus are updated. 0 or less turns that off. */
+    public long menuRefreshTicks() {
+        return Math.max(0L, config.yaml().getLong("gui.refresh-seconds", 2L) * 20L);
+    }
+
     /** Largest quantity one buy may request. 0 or less means no limit. */
     public long maxOrder() {
         return config.yaml().getLong("trading.max-order", 2304L);

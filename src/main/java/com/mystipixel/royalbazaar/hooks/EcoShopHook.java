@@ -1,5 +1,7 @@
 package com.mystipixel.royalbazaar.hooks;
 
+import com.mystipixel.royalcommon.config.BadYamlException;
+import com.mystipixel.royalcommon.config.Yaml;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
@@ -52,22 +54,34 @@ public final class EcoShopHook {
 
     private void load(File dir, Logger logger) {
         List<File> files = new ArrayList<>();
+        List<String> unread = new ArrayList<>();
         collect(dir, files);
         for (File file : files) {
-            YamlConfiguration cfg = YamlConfiguration.loadConfiguration(file);
+            YamlConfiguration cfg;
+            try {
+                cfg = Yaml.parse(file, "EcoShop/categories/" + file.getName());
+            } catch (BadYamlException e) {
+                logger.warning(e.getMessage() + ". Its items are not kept inside EcoShop's prices.");
+                continue;
+            }
             List<Map<?, ?>> items = cfg.getMapList("items");
             for (Map<?, ?> item : items) {
                 Object lookup = item.get("item");
                 if (lookup == null) {
                     continue;
                 }
-                Double buy = valueOf(item.get("buy"));
-                Double sell = valueOf(item.get("sell"));
+                Double buy = valueOf(item.get("buy"), lookup, "buy", unread);
+                Double sell = valueOf(item.get("sell"), lookup, "sell", unread);
                 if (buy == null && sell == null) {
                     continue;
                 }
                 byId.put(normalize(String.valueOf(lookup)), new ShopPrice(buy, sell));
             }
+        }
+        if (!unread.isEmpty()) {
+            logger.warning("These EcoShop prices are not plain numbers, so the Bazaar can't keep its own prices"
+                    + " inside them: " + String.join(", ", unread) + ". Check that players can't buy from one and"
+                    + " sell to the other at a profit.");
         }
         logger.info("EcoShop detected: anchored prices available for " + byId.size() + " items"
                 + " (from " + files.size() + " category file(s)).");
@@ -90,7 +104,7 @@ public final class EcoShopHook {
     }
 
     // non-coin prices (XP, levels, EcoBits) say nothing about a Vault price, so they're ignored
-    private Double valueOf(Object side) {
+    private Double valueOf(Object side, Object item, String name, List<String> unread) {
         if (side instanceof Map<?, ?> m) {
             Object type = m.get("type");
             if (type != null && !COIN_TYPES.contains(String.valueOf(type).toLowerCase(Locale.ROOT))) {
@@ -103,7 +117,8 @@ public final class EcoShopHook {
             if (v != null) {
                 try {
                     return Double.parseDouble(String.valueOf(v));
-                } catch (NumberFormatException ignored) {
+                } catch (NumberFormatException e) {
+                    unread.add(item + " (" + name + ")");
                     return null;
                 }
             }

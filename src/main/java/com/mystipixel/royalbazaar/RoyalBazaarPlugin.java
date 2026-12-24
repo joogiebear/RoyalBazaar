@@ -79,6 +79,7 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
 
     private BukkitTask tickTask;
     private BukkitTask historyTask;
+    private BukkitTask menuTask;
     private BazaarPlaceholderExpansion placeholderExpansion;
     private boolean fullyEnabled;
 
@@ -307,6 +308,11 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         long history = config.historyIntervalTicks();
         this.historyTask = getServer().getScheduler().runTaskTimer(this, this::refreshStats, history, history);
 
+        long menus = config.menuRefreshTicks();
+        if (menus > 0) {
+            this.menuTask = getServer().getScheduler().runTaskTimer(this, gui::refreshPrices, menus, menus);
+        }
+
         engine.update(engineSettings());
         engine.start(this, engineDb, serverId);
         prices.stop();
@@ -322,6 +328,10 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         }
         if (historyTask != null) {
             historyTask.cancel();
+        }
+        if (menuTask != null) {
+            menuTask.cancel();
+            menuTask = null;
         }
     }
 

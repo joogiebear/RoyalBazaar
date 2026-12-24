@@ -18,6 +18,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
+import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.IllegalPluginAccessException;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -112,6 +113,18 @@ public final class TextInput implements Listener {
     /** True while the player has a prompt that has not been answered yet. */
     public boolean isWaiting(Player player) {
         return pending.containsKey(player.getUniqueId());
+    }
+
+    /**
+     * Whether a menu may open for the player once a prompt, or the trade it started, is done. Not when they
+     * quit, died, opened something else or started a newer prompt in the meantime.
+     */
+    public boolean mayOpenMenu(Player player) {
+        if (!player.isOnline() || player.isDead() || isWaiting(player)) {
+            return false;
+        }
+        InventoryType top = player.getOpenInventory().getTopInventory().getType();
+        return top == InventoryType.CRAFTING || top == InventoryType.CREATIVE;
     }
 
     /** Close every open prompt without calling back. Call first thing in onDisable. */

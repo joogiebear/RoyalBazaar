@@ -1,5 +1,9 @@
 package com.mystipixel.royalbazaar.hooks;
 
+import java.util.logging.LogRecord;
+import java.util.logging.Handler;
+import java.util.List;
+import java.util.ArrayList;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -83,5 +87,32 @@ class EcoShopHookTest {
 
         assertTrue(!hook.isPresent());
         assertNull(hook.buyValue("minecraft:coal"));
+    }
+
+    @Test
+    void aPriceThatIsNotANumberIsNamedInTheLog(@TempDir Path tmp) throws Exception {
+        write(tmp.resolve("EcoShop/categories/a.yml"), CATEGORY.replace("value: 72", "value: \"%level% * 2\""));
+        write(tmp.resolve("EcoShop/categories/b.yml"), "items: 'a\n\tb: [");
+        Logger logger = Logger.getLogger("unread");
+        List<String> lines = new ArrayList<>();
+        logger.addHandler(new Handler() {
+            @Override
+            public void publish(LogRecord line) {
+                lines.add(line.getMessage());
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        });
+        EcoShopHook hook = new EcoShopHook(tmp.toFile(), logger);
+        assertNull(hook.sellValue("iron_block"));
+        assertEquals(270.0, hook.buyValue("iron_block"));
+        assertTrue(lines.stream().anyMatch(l -> l.contains("iron_block (sell)")), lines::toString);
+        assertTrue(lines.stream().anyMatch(l -> l.contains("b.yml")), lines::toString);
     }
 }

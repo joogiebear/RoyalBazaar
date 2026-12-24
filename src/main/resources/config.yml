@@ -9,6 +9,11 @@ command-aliases: []
 
 # Items are configured in categories/*.yml, menus in gui/*.yml (EcoMenus-style layouts).
 
+gui:
+  # How often (seconds) the prices on an open product or buy menu are updated. 0 = only after the
+  # player's own trades.
+  refresh-seconds: 2
+
 engine:
   # How often prices drift back toward their base (mean reversion) and stats roll. Seconds.
   # With several servers on one database, one of them does this for all.
