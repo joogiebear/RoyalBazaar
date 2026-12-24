@@ -67,6 +67,10 @@ public final class BazaarService {
     // RoyalMayors' bazaar_spread multiplier for a player, 1.0 without it; read on the main thread only
     private final ToDoubleFunction<UUID> spreadModifier;
     private TradeListener tradeListener = TradeListener.NONE;
+    // RoyalMayors' bazaar_tax multiplier, as spreadModifier
+    private ToDoubleFunction<UUID> taxModifier = player -> 1.0;
+    // reads that take too long to run between trades
+    private DbExecutor slowReads;
     private volatile TradeGate gate = TradeGate.OPEN;
     private final SkyblockSave saver;
     // one trade (or sell-all run) per player at a time, so a double click can't spend the same quote twice
@@ -97,6 +101,7 @@ public final class BazaarService {
         this.market = market;
         this.database = database;
         this.db = db;
+        this.slowReads = db;
         this.prices = prices;
         this.vault = vault;
         this.eco = eco;
@@ -115,6 +120,22 @@ public final class BazaarService {
     /** What every trade asks before it starts, after the bazaar-closing check. Set once in onEnable. */
     public void gate(TradeGate gate) {
         this.gate = gate == null ? TradeGate.OPEN : gate;
+    }
+
+    /** What a player's sell tax is multiplied by, read on the main thread. Set once in onEnable. */
+    public void taxModifier(ToDoubleFunction<UUID> modifier) {
+        this.taxModifier = modifier;
+    }
+
+    /** Runs reports on another database thread than the trades. Set once in onEnable. */
+    public void slowReads(DbExecutor reader) {
+        this.slowReads = reader;
+    }
+
+    /** Units and coins per item since {@code sinceTs}, over every server. Completes on the main thread. */
+    public CompletableFuture<Map<String, BazaarDatabase.Flow>> flowSince(long sinceTs) {
+        return slowReads.submit("read money flow", () -> database.flowSince(sinceTs))
+                .thenApplyAsync(flow -> flow, db.mainThread());
     }
 
     /** Told about every trade that went through. Set once in onEnable. */
@@ -153,15 +174,16 @@ public final class BazaarService {
     }
 
     /**
-     * The curve {@code player} trades {@code item} on: the item's own, with the spread a mayor perk gives
-     * them. Main thread; the trade carries this curve to the database thread, so the multiplier is the one
+     * The curve {@code player} trades {@code item} on: the item's own, with the spread and sell tax a mayor perk
+     * gives them. Main thread; the trade carries this curve to the database thread, so the multiplier is the one
      * read when the trade was quoted. Without RoyalMayors this is {@code item.curve()} itself.
      */
     private Curve curveFor(MarketItem item, Player player) {
         if (player == null) {
             return item.curve();
         }
-        return item.curveFor(spreadModifier.applyAsDouble(player.getUniqueId()));
+        return item.curveFor(spreadModifier.applyAsDouble(player.getUniqueId()),
+                item.curve().sellTax() > 0 ? taxModifier.applyAsDouble(player.getUniqueId()) : 1.0);
     }
 
     /** Shown in place of a price for a direction the item can't be traded in. */
@@ -1196,6 +1218,7 @@ public final class BazaarService {
         p.put("rbazaar_buy_price", buyable ? vault.formatPrice(PricingEngine.buyPrice(curve, mid)) : unavailable);
         p.put("rbazaar_sell_price", sellable ? vault.formatPrice(PricingEngine.sellPrice(curve, mid)) : unavailable);
         p.put("rbazaar_spread_pct", String.format("%.1f", curve.spread() * 100));
+        p.put("rbazaar_sell_tax_pct", String.format("%.1f", curve.sellTax() * 100));
         p.put("rbazaar_buy_cost_1", buyable ? vault.formatPrice(vault.charge(PricingEngine.buyCost(curve, mid, 1))) : unavailable);
         p.put("rbazaar_buy_cost_64", buyable ? vault.formatPrice(vault.charge(PricingEngine.buyCost(curve, mid, 64))) : unavailable);
         p.put("rbazaar_sell_value_1", sellable ? vault.formatPrice(vault.payout(PricingEngine.sellProceeds(curve, mid, 1))) : unavailable);

@@ -212,4 +212,28 @@ class BazaarMarketServiceTest {
         assertTrue(admin.reload(sender));
         verify(messages).send(eq(sender), eq("reloaded"), anyString());
     }
+
+    @Test
+    void theFlowReportNamesTheItemsThatCreatedTheMostFirst() {
+        CommandSender sender = admin();
+        when(service.flowSince(anyLong())).thenReturn(CompletableFuture.completedFuture(Map.of(
+                "small", new com.mystipixel.royalbazaar.data.BazaarDatabase.Flow(0, 0, 1, 10),
+                "sink", new com.mystipixel.royalbazaar.data.BazaarDatabase.Flow(1, 500, 0, 0),
+                "big", new com.mystipixel.royalbazaar.data.BazaarDatabase.Flow(0, 0, 9, 900))));
+        admin.flow(sender, null);
+        var order = inOrder(messages);
+        order.verify(messages).send(eq(sender), eq("admin-flow-total"), anyString(),
+                argThat((Map<String, String> v) -> v.get("net").startsWith("+410")));
+        order.verify(messages).send(eq(sender), eq("admin-flow-item"), anyString(),
+                argThat((Map<String, String> v) -> v.get("item").equals("big")));
+        order.verify(messages).send(eq(sender), eq("admin-flow-item"), anyString(),
+                argThat((Map<String, String> v) -> v.get("item").equals("small")));
+        order.verifyNoMoreInteractions();
+    }
+
+    @Test
+    void theFlowReportIsForAdminsOnly() {
+        admin.flow(mock(CommandSender.class), null);
+        verify(service, never()).flowSince(anyLong());
+    }
 }

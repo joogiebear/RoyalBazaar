@@ -20,7 +20,7 @@ public final class MarketItem {
     private final double floor;         // absolute = basePrice * floor_pct
     private final double ceiling;       // absolute = basePrice * ceiling_pct
     private final TradeMode tradeMode;
-    private final Curve curve;
+    private Curve curve;
 
     private double mid;
     private double midYesterday;
@@ -131,8 +131,20 @@ public final class MarketItem {
 
     /** The curve a player with this mayor {@code modifier} trades on; {@link #curve()} itself at 1.0. */
     public Curve curveFor(double modifier) {
-        return curve.withSpread(PricingEngine.effectiveSpread(spread, minSpread, modifier));
+        return curveFor(modifier, 1.0);
     }
+
+    /** As {@link #curveFor(double)}, with the sell tax multiplied too. A perk can lower the tax, never raise it. */
+    public Curve curveFor(double spreadModifier, double taxModifier) {
+        double tax = taxModifier < 1.0 ? curve.sellTax() * Math.max(0, taxModifier) : curve.sellTax();
+        return curve.withSpread(PricingEngine.effectiveSpread(spread, minSpread, spreadModifier)).withSellTax(tax);
+    }
+
+    /** Set when the item is loaded, before anyone is quoted a price. */
+    void setSellTax(double sellTax) {
+        curve = curve.withSellTax(sellTax);
+    }
+
     public double elasticity() { return elasticity; }
     public double reversionRate() { return reversionRate; }
     public double floor() { return floor; }

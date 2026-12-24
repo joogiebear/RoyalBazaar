@@ -724,4 +724,38 @@ public final class BazaarDatabase {
         }
         return out;
     }
+
+    /** What players traded of one item: units and coins each way. */
+    public record Flow(long bought, double paidByPlayers, long sold, double paidToPlayers) {
+
+        public static final Flow NONE = new Flow(0, 0, 0, 0);
+
+        /** Coins the item brought into the economy; negative when it took more out. */
+        public double net() {
+            return paidToPlayers - paidByPlayers;
+        }
+
+        public Flow plus(Flow other) {
+            return new Flow(bought + other.bought, paidByPlayers + other.paidByPlayers, sold + other.sold,
+                    paidToPlayers + other.paidToPlayers);
+        }
+    }
+
+    /** {@link Flow} per item over every server since {@code sinceTs}. */
+    public Map<String, Flow> flowSince(long sinceTs) throws SQLException {
+        Map<String, Flow> out = new HashMap<>();
+        String sql = "SELECT item_id, side, SUM(quantity), SUM(total) FROM rb_transactions WHERE ts >= ?"
+                + " GROUP BY item_id, side";
+        try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setLong(1, sinceTs);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Flow side = rs.getInt(2) == 0 ? new Flow(rs.getLong(3), rs.getDouble(4), 0, 0)
+                            : new Flow(0, 0, rs.getLong(3), rs.getDouble(4));
+                    out.merge(rs.getString(1), side, Flow::plus);
+                }
+            }
+        }
+        return out;
+    }
 }

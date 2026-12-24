@@ -122,6 +122,7 @@ tab completion and apply on restart.
 | `/bz price <item>` | Show an item's live buy / sell / mid |
 | `/bz reload` | **Admin.** Reload config, categories, menus |
 | `/bz admin <set\|reset\|freeze\|unfreeze> <item> [mid]` | **Admin.** Set, reset or freeze an item's price on every server |
+| `/bz admin flow [item]` | **Admin.** Coins the bazaar paid out and took in over the last 24 hours, in all and for the items that created the most, or for one item |
 | `/bz admin` | **Admin.** Opens the admin menu another plugin registered (`BazaarMenu`), else shows the usage |
 
 | Node | Default |
@@ -235,6 +236,11 @@ Buy price is `mid × (1 + spread/2)`, sell price is `mid × (1 − spread/2)`. E
 the bazaar destroys a little money. Without a spread the bazaar leaks value and gets arbitraged.
 
 ---
+
+The bazaar buys without limit, down to each item's floor, so it can create a lot of money.
+`/bz admin flow` shows how much and through which items. `trading.sell-tax-percent` (0 by default) takes
+a cut of every sale on top of the spread; the prices in the menus, placeholders and API already have it
+taken off. With RoyalMayors, a perk on `bazaar_tax` can lower the tax for a player, down to none.
 
 ### Fixing an item to a slot
 
@@ -386,7 +392,7 @@ button behaves correctly however the player arrived.
 `%rbazaar_sell_value_64%` `%rbazaar_sell_value_all%` `%rbazaar_held_amount%` `%rbazaar_trend%`
 `%rbazaar_change_24h%` `%rbazaar_volume_24h%` `%rbazaar_spread_pct%`
 `%rbazaar_category%` `%rbazaar_category_id%` `%rbazaar_group%` `%rbazaar_group_name%`
-`%rbazaar_trade_mode%`
+`%rbazaar_trade_mode%` `%rbazaar_sell_tax_pct%`
 
 A fixed slot can also set `disabled-item:` and `disabled-lore:`. They replace the slot's item and lore
 when every buy or sell action on it is turned off by the item's `trade_mode`.

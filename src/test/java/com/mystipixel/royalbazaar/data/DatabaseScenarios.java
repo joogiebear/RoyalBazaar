@@ -285,4 +285,17 @@ abstract class DatabaseScenarios {
         a.prune(100 * day, () -> false);
         assertEquals(3, count(a, "rb_history"));
     }
+
+    @Test
+    void theMoneyFlowAddsUpBothSidesOverEveryServer() throws SQLException {
+        long before = System.currentTimeMillis();
+        a.trade(WHEAT, TradeSide.SELL, 20, 10, PLAYER, 190);
+        b.trade(WHEAT, TradeSide.BUY, 5, row(b, WHEAT).mid(), PLAYER, 50);
+        a.trade(LOOSE, TradeSide.BUY, 1, 10, PLAYER, 15);
+        Map<String, BazaarDatabase.Flow> flow = a.flowSince(before);
+        assertEquals(new BazaarDatabase.Flow(5, 50, 20, 190), flow.get(WHEAT.id()));
+        assertEquals(140, flow.get(WHEAT.id()).net());
+        assertEquals(-15, flow.get(LOOSE.id()).net());
+        assertTrue(a.flowSince(System.currentTimeMillis() + 1000).isEmpty());
+    }
 }

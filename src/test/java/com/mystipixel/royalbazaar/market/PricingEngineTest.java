@@ -124,4 +124,27 @@ class PricingEngineTest {
         double back = PricingEngine.sellProceeds(curve, PricingEngine.midAfterBuy(curve, 100, 64), 64);
         assertTrue(back < paid, "the lowest spread still costs something on a round trip");
     }
+
+    @Test
+    void theSellTaxOnlyLowersWhatASalePays() {
+        Curve plain = new Curve("x", 100, 0.05, 1000, 0.01, 1, 1000);
+        Curve taxed = plain.withSellTax(0.1);
+        assertEquals(PricingEngine.sellProceeds(plain, 100, 50) * 0.9, PricingEngine.sellProceeds(taxed, 100, 50), 1e-9);
+        assertEquals(PricingEngine.sellPrice(plain, 100) * 0.9, PricingEngine.sellPrice(taxed, 100), 1e-9);
+        assertEquals(PricingEngine.buyCost(plain, 100, 50), PricingEngine.buyCost(taxed, 100, 50));
+        assertEquals(PricingEngine.midAfterSell(plain, 100, 50), PricingEngine.midAfterSell(taxed, 100, 50));
+        assertSame(plain, plain.withSellTax(0));
+        assertEquals(0.1, taxed.withSpread(0.02).sellTax());
+    }
+
+    @Test
+    void aMayorPerkLowersTheSellTaxButNeverRaisesIt() {
+        MarketItem i = item();
+        i.setSellTax(0.1);
+        assertEquals(0.05, i.curveFor(1, 0.5).sellTax(), 1e-12);
+        assertEquals(0, i.curveFor(1, 0).sellTax());
+        assertEquals(0, i.curveFor(1, -3).sellTax());
+        assertEquals(0.1, i.curveFor(1, 2).sellTax());
+        assertEquals(0.1, i.curveFor(1, Double.NaN).sellTax());
+    }
 }

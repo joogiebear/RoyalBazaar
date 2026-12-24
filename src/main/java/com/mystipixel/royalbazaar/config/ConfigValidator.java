@@ -44,6 +44,12 @@ public final class ConfigValidator {
                     + " the most is 1. Using 1.");
         }
 
+        double tax = config.yaml().getDouble("trading.sell-tax-percent", 0);
+        if (!(tax >= 0 && tax <= 90)) {
+            warn("trading.sell-tax-percent is " + tax + "; expected 0 to 90. Using "
+                    + Math.round(config.sellTax() * 100) + ".");
+        }
+
         if (config.yaml().isSet("engine.flush-interval-seconds")) {
             warn("engine.flush-interval-seconds is no longer used: every trade is saved as it happens. "
                     + "You can delete the line.");
