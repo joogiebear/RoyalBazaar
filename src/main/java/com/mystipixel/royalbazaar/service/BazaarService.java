@@ -26,10 +26,8 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
@@ -59,8 +57,6 @@ public final class BazaarService {
     // RoyalMayors' bazaar_spread multiplier for a player, 1.0 without it; read on the main thread only
     private final ToDoubleFunction<UUID> spreadModifier;
     private final InventorySaver saver;
-    // players in a sell-all: their trades skip the per-trade save, the run saves once at its end. Main thread.
-    private final Set<UUID> sellingAll = new HashSet<>();
     // one trade (or sell-all run) per player at a time, so a double click can't spend the same quote twice
     private final BusyGuard<UUID> busy = new BusyGuard<>();
     private volatile boolean closed;
@@ -470,7 +466,6 @@ public final class BazaarService {
             ids.add(listed.id());
         }
         UUID owner = player.getUniqueId();
-        sellingAll.add(owner);
         CompletableFuture<SellAllResult> run = CompletableFuture.completedFuture(new SellAllResult(0, 0, 0, 0));
         for (String id : ids) {
             run = run.thenCompose(sofar -> {
@@ -490,12 +485,6 @@ public final class BazaarService {
         }
         return run.handle((result, failure) -> {
             busy.exit(owner);
-            sellingAll.remove(owner);
-            // one save for the whole run, also after a failure part way, so what was sold stays sold
-            Player current = live(player);
-            if (current != null && (failure != null || !result.soldNothing())) {
-                saver.save(current);
-            }
             if (failure == null) {
                 return result;
             }
@@ -577,8 +566,9 @@ public final class BazaarService {
             });
         }
         Player seller = live(player);
-        if (seller != null && !sellingAll.contains(seller.getUniqueId())) {
-            // so a crash before the next autosave can't bring the sold items back; a sell-all saves once at its end
+        if (seller != null) {
+            // so a crash before the next autosave can't bring the sold items back; on RoyalSkyblock the saves of
+            // a sell-all fold into one a second
             saver.save(seller);
         }
         recordLocally(player, itemId, TradeSide.SELL, qty, proceeds);

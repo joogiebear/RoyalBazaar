@@ -69,7 +69,7 @@ public class InventorySaver {
                 return false; // lookup failed on this instance, already reported
             }
             return Boolean.TRUE.equals(savePlayerNow.invoke(null, player));
-        } catch (Throwable t) {
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError t) {
             if (!warned) {
                 warned = true;
                 logger.log(Level.WARNING, "Could not save a player's RoyalSkyblock profile after a bazaar trade;"

@@ -233,11 +233,15 @@ class BazaarServiceTest {
     }
 
     @Test
-    void sellAllSavesOnceForTheWholeRun() {
+    void sellAllSavesAfterEachSale() {
         when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
         var result = await(service.sellAll(player, List.of(item)));
         assertEquals(1, result.distinctItems());
         verify(saver, times(1)).save(player);
+        // a later single sale still saves on its own
+        storage.set(new ItemStack[] { stack(5, customMetadata), null, null });
+        assertTrue(await(service.sell(player, item.id(), 5)).ok());
+        verify(saver, times(2)).save(player);
     }
 
     @Test
