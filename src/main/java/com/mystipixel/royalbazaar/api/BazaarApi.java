@@ -55,7 +55,8 @@ public final class BazaarApi {
     /**
      * Buys exactly {@code amount} into the player's inventory, or nothing: refused when it doesn't all fit.
      * The price is taken again at the moment of buying and the buy is refused when, times {@code markup},
-     * it is above {@code maxCost}; pass the figure the player agreed to. {@code markup} of 1 is the plain
+     * it is above {@code maxCost}; pass the figure the player agreed to. The charge is then rounded up to the
+     * economy's smallest unit, so on a whole-coin economy show the player the rounded-up figure. {@code markup} of 1 is the plain
      * Bazaar price, 1.25 charges 25% more (the extra goes to nobody). Completes on the main thread.
      */
     public CompletableFuture<Purchase> buy(Player player, String itemId, long amount, double maxCost, double markup) {

@@ -20,8 +20,9 @@ import java.util.logging.Logger;
 
 /**
  * Reads the plugin's YAML files other than {@code config.yml}. A file with a mistake in it never reads as an
- * empty one: the copy from before stays in use, at startup the one in the jar. Each problem is logged and
- * collected for the reload command. Main thread only.
+ * empty one: the copy from before stays in use. At startup there is none, so a menu or message file falls back
+ * to the one in the jar and any other file is left out. Each problem is logged and collected for the reload
+ * command. Main thread only.
  */
 public final class YamlFiles {
 
@@ -45,6 +46,18 @@ public final class YamlFiles {
      * @param name path inside the plugin folder, e.g. {@code gui/bazaar_buy.yml}
      */
     public YamlConfiguration read(String name) {
+        return read(name, true);
+    }
+
+    /**
+     * As {@link #read}, but never the jar's copy: null for a file that could not be read yet. For files whose
+     * defaults would do harm, such as categories, where they are prices players could trade at.
+     */
+    public YamlConfiguration readOwn(String name) {
+        return read(name, false);
+    }
+
+    private YamlConfiguration read(String name, boolean mayUseShipped) {
         File file = new File(folder, name);
         if (!file.exists()) {
             return new YamlConfiguration();
@@ -55,7 +68,7 @@ public final class YamlFiles {
             return yaml;
         } catch (BadYamlException e) {
             YamlConfiguration before = lastGood.get(name);
-            YamlConfiguration instead = before != null ? before : shipped(name);
+            YamlConfiguration instead = before != null ? before : mayUseShipped ? shipped(name) : null;
             if (problems.add(e.getMessage())) {
                 logger.severe(e.getMessage() + ". " + (before != null ? "The version from before stays in use."
                         : instead != null ? "The default version is used until it is fixed."

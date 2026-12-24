@@ -99,6 +99,7 @@ public interface BazaarMarket {
     /**
      * Buys exactly {@code amount} into the player's inventory, or nothing: refused when it doesn't all fit,
      * or when the price at the moment of buying is above {@code maxCost} (pass the figure the player saw).
+     * The charge is then rounded up to the economy's smallest unit.
      */
     CompletableFuture<Trade> buy(Player player, String id, long amount, double maxCost);
 

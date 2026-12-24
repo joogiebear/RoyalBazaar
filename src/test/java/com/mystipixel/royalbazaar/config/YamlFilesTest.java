@@ -50,6 +50,16 @@ class YamlFilesTest {
     }
 
     @Test
+    void aBrokenPriceFileNeverFallsBackToTheShippedPrices() throws Exception {
+        Files.writeString(folder.resolve("menu.yml"), BROKEN);
+        assertNull(files.readOwn("menu.yml"));
+        Files.writeString(folder.resolve("menu.yml"), "title: mine");
+        files.readOwn("menu.yml");
+        Files.writeString(folder.resolve("menu.yml"), BROKEN);
+        assertEquals("mine", files.readOwn("menu.yml").getString("title"), "a reload keeps the last good copy");
+    }
+
+    @Test
     void aMissingFileReadsAsEmpty() {
         assertTrue(files.read("menu.yml").getKeys(false).isEmpty());
         assertEquals(List.of(), files.takeProblems());

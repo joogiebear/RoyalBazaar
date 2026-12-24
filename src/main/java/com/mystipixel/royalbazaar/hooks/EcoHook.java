@@ -87,7 +87,12 @@ public final class EcoHook {
      */
     public ItemStack create(String id, int amount) {
         ItemStack stack = resolve(id, amount);
-        return stack == null || id.contains("[") || vanillaMaterial(id) == null ? stack : items.dress(stack);
+        if (stack == null || id.contains("[") || vanillaMaterial(id) == null) {
+            return stack;
+        }
+        ItemStack dressed = items.dress(stack);
+        dressed.setAmount(amount);      // the buyer pays for this many, whatever the dressing did
+        return dressed;
     }
 
     /** Vanilla ids match by material (plain stacks only), custom ids by eco. */

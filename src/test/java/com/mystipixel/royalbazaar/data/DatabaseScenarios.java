@@ -188,32 +188,34 @@ abstract class DatabaseScenarios {
     @Test
     void aSnapshotIsWrittenOncePerIntervalWhicheverServerAsks() throws SQLException {
         List<String> ids = List.of(WHEAT.id(), LOOSE.id());
-        assertTrue(a.snapshotIfDue(ids, 1_000_000, 60_000, 0));
-        assertFalse(b.snapshotIfDue(ids, 1_030_000, 60_000, 0));
+        assertTrue(a.snapshotIfDue(ids, 1_000_000, 60_000));
+        assertFalse(b.snapshotIfDue(ids, 1_030_000, 60_000));
         assertEquals(2, count(a, "rb_history"));
-        assertTrue(b.snapshotIfDue(ids, 1_060_000, 60_000, 1_000_001));
+        assertTrue(b.snapshotIfDue(ids, 1_060_000, 60_000));
+        b.prune(1_000_001, () -> false);
         assertEquals(2, count(a, "rb_history"), "the older snapshot is pruned");
         assertEquals(10, b.earliestMidSince(0).get(WHEAT.id()), 1e-9);
     }
 
     @Test
-    void theSnapshotPruneAlsoTrimsTheTradeLog() throws SQLException {
+    void pruningAlsoTrimsTheTradeLog() throws SQLException {
         a.trade(WHEAT, TradeSide.BUY, 1, 10, PLAYER, 10);
-        List<String> ids = List.of(WHEAT.id(), LOOSE.id());
-        assertTrue(a.snapshotIfDue(ids, 1_000_000, 60_000, 1));
+        a.prune(1, () -> false);
         assertEquals(1, count(a, "rb_transactions"), "kept while inside retention");
-        assertTrue(a.snapshotIfDue(ids, 1_060_000, 60_000, System.currentTimeMillis() + 1));
+        a.prune(System.currentTimeMillis() + 1, () -> true);
+        assertEquals(1, count(a, "rb_transactions"), "nothing is deleted once the server is stopping");
+        a.prune(System.currentTimeMillis() + 1, () -> false);
         assertEquals(0, count(a, "rb_transactions"));
     }
 
     @Test
     void historyStatsWrittenByOneServerAreReadByTheOther() throws SQLException {
         List<String> ids = List.of(WHEAT.id(), LOOSE.id());
-        a.snapshotIfDue(ids, 1_000_000, 60_000, 0);
+        a.snapshotIfDue(ids, 1_000_000, 60_000);
         a.setMid(WHEAT.id(), 14);
-        a.snapshotIfDue(ids, 1_060_000, 60_000, 0);
+        a.snapshotIfDue(ids, 1_060_000, 60_000);
         a.setMid(WHEAT.id(), 12);
-        a.snapshotIfDue(ids, 1_120_000, 60_000, 0);
+        a.snapshotIfDue(ids, 1_120_000, 60_000);
         Map<String, double[]> written = a.writeStats(1_000_000, 1_060_000);
         assertArrayEquals(new double[]{10, 10, 14, 14}, written.get(WHEAT.id()), 1e-9);
         assertArrayEquals(written.get(WHEAT.id()), b.stats().get(WHEAT.id()), 1e-9);
@@ -277,9 +279,10 @@ abstract class DatabaseScenarios {
         long day = 24L * 60 * 60 * 1000;
         List<String> ids = List.of(WHEAT.id());
         for (long d : new long[]{1, 2, 3, 40, 41, 100, 101}) {
-            assertTrue(a.snapshotIfDue(ids, d * day, 60_000, 0));
+            assertTrue(a.snapshotIfDue(ids, d * day, 60_000));
         }
-        assertTrue(a.snapshotIfDue(ids, 102 * day, 60_000, 100 * day));
+        assertTrue(a.snapshotIfDue(ids, 102 * day, 60_000));
+        a.prune(100 * day, () -> false);
         assertEquals(3, count(a, "rb_history"));
     }
 }

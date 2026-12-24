@@ -79,9 +79,16 @@ public final class MarketEngine {
             List<String> ids = now.curves().stream().map(Curve::id).toList();
             // half a step of slack, so a snapshot due a moment after this step isn't put off a whole step
             long due = Math.max(0, now.snapshotIntervalMs() - now.stepMs() / 2);
-            snapshot = database.snapshotIfDue(ids, ts, due, pruneBefore);
+            snapshot = database.snapshotIfDue(ids, ts, due);
         } catch (SQLException e) {
             logger.log(Level.WARNING, "History snapshot failed", e);
+        }
+        if (snapshot && pruneBefore > 0) {
+            try {
+                database.prune(pruneBefore, () -> stopped);
+            } catch (SQLException e) {
+                logger.log(Level.WARNING, "Deleting old history failed; it is tried again after the next snapshot", e);
+            }
         }
         // the figures only move with the history; the first step also writes them, for a fresh lease holder
         if (snapshot || !statsWritten) {

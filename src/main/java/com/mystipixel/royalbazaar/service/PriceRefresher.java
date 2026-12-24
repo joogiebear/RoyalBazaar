@@ -61,10 +61,13 @@ public final class PriceRefresher {
                 .thenAcceptAsync(this::acceptAll, db.mainThread());
     }
 
-    /** 24h volume over every server, and its baseline. Main thread to start; applied on the main thread. */
-    public CompletableFuture<Void> refreshVolume() {
+    /**
+     * 24h volume over every server, and its baseline, read on {@code reader}'s thread. Main thread to start;
+     * applied on the main thread.
+     */
+    public CompletableFuture<Void> refreshVolume(DbExecutor reader) {
         long since = System.currentTimeMillis() - 24L * 60L * 60L * 1000L;
-        return db.submit("read volume", () -> database.volumeSince(since))
+        return reader.submit("read volume", () -> database.volumeSince(since))
                 .thenAcceptAsync(this::applyVolume, db.mainThread());
     }
 

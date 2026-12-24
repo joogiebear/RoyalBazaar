@@ -165,7 +165,8 @@ public final class BazaarService {
 
     /**
      * Extra conditions on a buy. {@code markup} multiplies the price (the extra goes to nobody);
-     * {@code maxCost} refuses the buy as a moved price when the charge would be higher; {@code exact} refuses
+     * {@code maxCost} refuses the buy as a moved price when the charge would be higher, before rounding up to the
+     * economy's smallest unit; {@code exact} refuses
      * rather than fill part of the order or drop items when the inventory can't hold them all.
      */
     public record BuyTerms(double markup, double maxCost, boolean exact) {
@@ -1146,10 +1147,10 @@ public final class BazaarService {
         p.put("rbazaar_buy_price", buyable ? vault.formatPrice(PricingEngine.buyPrice(curve, mid)) : unavailable);
         p.put("rbazaar_sell_price", sellable ? vault.formatPrice(PricingEngine.sellPrice(curve, mid)) : unavailable);
         p.put("rbazaar_spread_pct", String.format("%.1f", curve.spread() * 100));
-        p.put("rbazaar_buy_cost_1", buyable ? vault.formatPrice(PricingEngine.buyCost(curve, mid, 1)) : unavailable);
-        p.put("rbazaar_buy_cost_64", buyable ? vault.formatPrice(PricingEngine.buyCost(curve, mid, 64)) : unavailable);
-        p.put("rbazaar_sell_value_1", sellable ? vault.formatPrice(PricingEngine.sellProceeds(curve, mid, 1)) : unavailable);
-        p.put("rbazaar_sell_value_64", sellable ? vault.formatPrice(PricingEngine.sellProceeds(curve, mid, 64)) : unavailable);
+        p.put("rbazaar_buy_cost_1", buyable ? vault.formatPrice(vault.charge(PricingEngine.buyCost(curve, mid, 1))) : unavailable);
+        p.put("rbazaar_buy_cost_64", buyable ? vault.formatPrice(vault.charge(PricingEngine.buyCost(curve, mid, 64))) : unavailable);
+        p.put("rbazaar_sell_value_1", sellable ? vault.formatPrice(vault.payout(PricingEngine.sellProceeds(curve, mid, 1))) : unavailable);
+        p.put("rbazaar_sell_value_64", sellable ? vault.formatPrice(vault.payout(PricingEngine.sellProceeds(curve, mid, 64))) : unavailable);
         p.put("rbazaar_trade_mode", tradeModeLabel(item.tradeMode()));
         p.put("rbazaar_volume_24h", String.valueOf(item.volume().bought24h() + item.volume().sold24h()));
         p.put("rbazaar_change_24h", changePct(item));
@@ -1163,7 +1164,7 @@ public final class BazaarService {
             int held = eco.countHeld(viewer, item.id());
             p.put("rbazaar_held_amount", String.valueOf(held));
             p.put("rbazaar_sell_value_all", sellable
-                    ? vault.formatPrice(PricingEngine.sellProceeds(curve, mid, Math.max(1, held))) : unavailable);
+                    ? vault.formatPrice(vault.payout(PricingEngine.sellProceeds(curve, mid, Math.max(1, held)))) : unavailable);
         }
 
         // breadcrumb placeholders for product and buy menu titles

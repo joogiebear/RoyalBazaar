@@ -217,11 +217,11 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
                 config.historyRetentionDays());
     }
 
-    // 7-day stats and the 24h baseline as the engine-lease holder last stored them, and 24h volume: queried on
-    // the database thread, applied on the main thread
+    // 7-day stats and the 24h baseline as the engine-lease holder last stored them, and 24h volume. Read on the
+    // engine's thread, since adding up a day of trades would hold up the trades themselves
     private void refreshStats() {
-        db.submit("read history stats", () -> database.stats()).thenAcceptAsync(this::applyStats, mainQueue);
-        prices.refreshVolume();
+        engineDb.submit("read history stats", () -> database.stats()).thenAcceptAsync(this::applyStats, mainQueue);
+        prices.refreshVolume(engineDb);
     }
 
     private void applyStats(Map<String, double[]> stats) {
@@ -288,8 +288,7 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
             if (service != null) {
                 service.finishStorageTakes(mainQueue::drain, Duration.ofSeconds(5));
             }
-            // longer than storage.mysql.lock-wait-seconds
-            mainQueue.finish(db, Duration.ofSeconds(database.isMysql() ? 15 : 10));
+            mainQueue.finish(db, config.shutdownWait(database.isMysql()));
             if (service != null) {
                 service.stopped();
                 mainQueue.drain();

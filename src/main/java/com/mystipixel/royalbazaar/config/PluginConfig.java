@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -176,7 +177,7 @@ public final class PluginConfig {
         double minSpreadMultiplier = guardSpreadMultiplier();
         for (File file : found) {
             String id = file.getName().substring(0, file.getName().length() - 4);
-            YamlConfiguration cfg = files.read("categories/" + file.getName());
+            YamlConfiguration cfg = files.readOwn("categories/" + file.getName());
             if (cfg == null) {
                 continue;
             }
@@ -185,6 +186,15 @@ public final class PluginConfig {
         }
         out.sort((a, b) -> Integer.compare(a.slot(), b.slot()));
         return out;
+    }
+
+    /** How long a stopping server waits for trades in progress: past one lock wait, short of a hung shutdown. */
+    public Duration shutdownWait(boolean mysql) {
+        if (!mysql) {
+            return Duration.ofSeconds(10);
+        }
+        int lockWait = yaml().getInt("storage.mysql.lock-wait-seconds", 10);
+        return Duration.ofSeconds(Math.clamp(lockWait + 5L, 15, 60));
     }
 
     private void writeDefaultCategories() {

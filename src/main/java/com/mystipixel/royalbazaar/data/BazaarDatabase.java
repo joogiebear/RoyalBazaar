@@ -29,6 +29,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.logging.Logger;
 
@@ -538,7 +539,7 @@ public final class BazaarDatabase {
      * then prunes history and the trade log older than {@code pruneBefore} (0 keeps everything). Returns
      * whether it wrote one.
      */
-    public boolean snapshotIfDue(Collection<String> ids, long now, long intervalMs, long pruneBefore)
+    public boolean snapshotIfDue(Collection<String> ids, long now, long intervalMs)
             throws SQLException {
         if (ids.isEmpty()) {
             return false;
@@ -569,17 +570,22 @@ public final class BazaarDatabase {
             }
             return null;
         });
-        if (pruneBefore > 0) {
-            prune("rb_history", pruneBefore);
-            // the trade log only feeds the 24h volume; idx_rb_tx_ts keeps this a range delete
-            prune("rb_transactions", pruneBefore);
-        }
         return true;
+    }
+
+    /**
+     * Deletes snapshots and logged trades from before {@code before}, until {@code stop} says otherwise; what is
+     * left then goes next time.
+     */
+    public void prune(long before, BooleanSupplier stop) throws SQLException {
+        prune("rb_history", before, stop);
+        // the trade log only feeds the 24h volume; idx_rb_tx_ts keeps this a range delete
+        prune("rb_transactions", before, stop);
     }
 
     // A day at a time, oldest first, each in its own transaction: after history-retention-days is lowered there
     // can be millions of rows to go, and trades wait while one transaction deletes.
-    private void prune(String table, long before) throws SQLException {
+    private void prune(String table, long before, BooleanSupplier stop) throws SQLException {
         long oldest;
         try (Connection c = pool.getConnection(); Statement st = c.createStatement();
              ResultSet rs = st.executeQuery("SELECT MIN(ts) FROM " + table)) {
@@ -588,7 +594,7 @@ public final class BazaarDatabase {
                 return;
             }
         }
-        while (oldest < before) {
+        while (oldest < before && !stop.getAsBoolean()) {
             long until = Math.min(before, oldest + DAY_MS);
             Long next = db.inTransaction(tx -> {
                 try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM " + table + " WHERE ts < ?")) {
