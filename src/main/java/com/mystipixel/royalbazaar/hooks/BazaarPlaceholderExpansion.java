@@ -65,6 +65,12 @@ public final class BazaarPlaceholderExpansion extends PlaceholderExpansion {
             case "sell" -> item.tradeMode().allows(TradeSide.SELL)
                     ? vault.format(PricingEngine.sellPrice(item)) : service.unavailablePrice();
             case "mid" -> vault.format(item.mid());
+            // the number as the menus show it; the three above use the economy's format, often whole coins
+            case "buyprice" -> item.tradeMode().allows(TradeSide.BUY)
+                    ? vault.formatPrice(PricingEngine.buyPrice(item)) : service.unavailablePrice();
+            case "sellprice" -> item.tradeMode().allows(TradeSide.SELL)
+                    ? vault.formatPrice(PricingEngine.sellPrice(item)) : service.unavailablePrice();
+            case "midprice" -> vault.formatPrice(item.mid());
             // Plain-text percentages (no colour codes): scoreboards and holograms style themselves.
             case "change24h" -> item.midYesterday() <= 0 ? "0.0%"
                     : String.format("%+.1f%%", (item.mid() - item.midYesterday()) / item.midYesterday() * 100.0);

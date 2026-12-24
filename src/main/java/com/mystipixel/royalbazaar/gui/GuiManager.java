@@ -14,6 +14,7 @@ import com.mystipixel.royalbazaar.message.MessageManager;
 import com.mystipixel.royalbazaar.service.BazaarService;
 import com.mystipixel.royalbazaar.util.ItemNames;
 import com.mystipixel.royalbazaar.util.Text;
+import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
@@ -44,8 +45,11 @@ public final class GuiManager {
 
     private final Map<UUID, OpenView> views = new HashMap<>();
 
-    // players being re-rendered by refresh(), so it doesn't replay the menu's open sound
-    private final Set<UUID> refreshing = new HashSet<>();
+    /** How a menu that is already open is drawn again. */
+    private enum Redraw { AFTER_ACTION, LIVE }
+
+    // players whose open menu is being drawn again: painted into the same window, without its open sound
+    private final Map<UUID, Redraw> refreshing = new HashMap<>();
     // Menus re-render after every trade. Keyed by the source text, so a reload that renames a category
     // or item simply misses; main thread only.
     private final Map<String, ItemSpec> railIcons = new HashMap<>();
@@ -127,9 +131,7 @@ public final class GuiManager {
         placeCategoryRail(tmpl, inv, view, null);
         paginateItems(tmpl, inv, view, player, hits);
 
-        player.openInventory(inv);
-        playOpen(player, tmpl);
-        views.put(player.getUniqueId(), view);
+        show(player, tmpl, inv, view);
     }
 
     public void openCategory(Player player, String categoryId, int page) {
@@ -154,14 +156,25 @@ public final class GuiManager {
             paginateItems(tmpl, inv, view, player, market.itemsIn(cat.id()));
         }
 
-        player.openInventory(inv);
-        playOpen(player, tmpl);
+        show(player, tmpl, inv, view);
+    }
+
+    private void show(Player player, MenuTemplate tmpl, Inventory built, OpenView view) {
+        Redraw redraw = refreshing.get(player.getUniqueId());
+        // a live update keeps the old title: a new one means a new window, which moves the cursor
+        if (redraw == null || !BazaarMenuHolder.repaint(player.getOpenInventory().getTopInventory(), built,
+                redraw == Redraw.AFTER_ACTION)) {
+            player.openInventory(built);
+        }
+        if (redraw == null) {
+            playOpen(player, tmpl);
+        }
         views.put(player.getUniqueId(), view);
     }
 
     private void playOpen(Player player, MenuTemplate tmpl) {
         MenuTemplate.SoundSpec spec = tmpl == null ? null : tmpl.sound("open");
-        if (spec == null || refreshing.contains(player.getUniqueId())) {
+        if (spec == null) {
             return;
         }
         try {
@@ -195,9 +208,7 @@ public final class GuiManager {
         placeArrows(tmpl, inv, view);
         paginateItems(tmpl, inv, view, player, items);
 
-        player.openInventory(inv);
-        playOpen(player, tmpl);
-        views.put(player.getUniqueId(), view);
+        show(player, tmpl, inv, view);
     }
 
     /** Instant-buy menu for one item: fixed quantities, "fill my inventory" and a custom amount. */
@@ -222,9 +233,7 @@ public final class GuiManager {
         tmpl.applyFiller(inv);
         placeFixedSlots(tmpl, inv, view, ph);
 
-        player.openInventory(inv);
-        playOpen(player, tmpl);
-        views.put(player.getUniqueId(), view);
+        show(player, tmpl, inv, view);
     }
 
     public void openProduct(Player player, String itemId) {
@@ -240,9 +249,7 @@ public final class GuiManager {
         tmpl.applyFiller(inv);
         placeFixedSlots(tmpl, inv, view, ph);
 
-        player.openInventory(inv);
-        playOpen(player, tmpl);
-        views.put(player.getUniqueId(), view);
+        show(player, tmpl, inv, view);
     }
 
     /**
@@ -270,9 +277,7 @@ public final class GuiManager {
             renderTrendRun(inv, view, player, content, slots.subList(2 * per, 3 * per), byVolume());
         }
 
-        player.openInventory(inv);
-        playOpen(player, tmpl);
-        views.put(player.getUniqueId(), view);
+        show(player, tmpl, inv, view);
     }
 
     private void renderTrendRun(Inventory inv, OpenView view, Player player, MenuTemplate.Content content,
@@ -320,11 +325,25 @@ public final class GuiManager {
 
     /** Re-render whatever the player has open, e.g. after a trade moves prices. */
     public void refresh(Player player) {
+        redraw(player, Redraw.AFTER_ACTION);
+    }
+
+    /** Brings the prices on every open product and buy menu up to date. */
+    public void refreshPrices() {
+        for (Map.Entry<UUID, OpenView> open : List.copyOf(views.entrySet())) {
+            Player player = Bukkit.getPlayer(open.getKey());
+            if (player != null && open.getValue().itemId() != null) {
+                redraw(player, Redraw.LIVE);
+            }
+        }
+    }
+
+    private void redraw(Player player, Redraw how) {
         OpenView v = views.get(player.getUniqueId());
         if (v == null) {
             return;
         }
-        refreshing.add(player.getUniqueId());
+        refreshing.put(player.getUniqueId(), how);
         try {
             switch (v.menuId()) {
                 case "bazaar_category" -> openCategory(player, v.categoryId(), v.page());

@@ -4,7 +4,6 @@ import com.mystipixel.royalbazaar.market.TradeResult;
 import com.mystipixel.royalbazaar.message.MessageManager;
 import com.mystipixel.royalbazaar.service.BazaarService;
 import org.bukkit.entity.Player;
-import org.bukkit.event.inventory.InventoryType;
 
 import java.util.List;
 import java.util.Map;
@@ -40,7 +39,7 @@ public final class AmountPrompt {
     // typed is null when no answer is coming
     private void finish(Player player, String itemId, boolean buy, String typed) {
         if (typed == null) {
-            if (canReopen(player)) gui.openProduct(player, itemId);
+            if (textInput.mayOpenMenu(player)) gui.openProduct(player, itemId);
             return;
         }
         if (typed.isBlank() || typed.equalsIgnoreCase("cancel")) {
@@ -68,14 +67,10 @@ public final class AmountPrompt {
             } else {
                 EffectDispatcher.sendFailure(messages, player, r);
             }
-            gui.openProduct(player, itemId);
+            if (textInput.mayOpenMenu(player)) {
+                gui.openProduct(player, itemId);
+            }
         });
     }
 
-    // after a null answer the player may have quit, died, opened another menu or started a newer prompt
-    private boolean canReopen(Player player) {
-        if (!player.isOnline() || player.isDead() || textInput.isWaiting(player)) return false;
-        InventoryType top = player.getOpenInventory().getTopInventory().getType();
-        return top == InventoryType.CRAFTING || top == InventoryType.CREATIVE;
-    }
 }

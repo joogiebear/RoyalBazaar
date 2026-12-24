@@ -12,19 +12,34 @@ import org.jetbrains.annotations.NotNull;
  */
 public final class BazaarMenuHolder implements InventoryHolder {
 
+    private final Component title;
     private Inventory inventory;
 
-    private BazaarMenuHolder() {
+    private BazaarMenuHolder(Component title) {
+        this.title = title;
     }
 
     public static Inventory create(int size, Component title) {
-        BazaarMenuHolder holder = new BazaarMenuHolder();
+        BazaarMenuHolder holder = new BazaarMenuHolder(title);
         holder.inventory = Bukkit.createInventory(holder, size, title);
         return holder.inventory;
     }
 
     public static boolean isMenu(Inventory inventory) {
         return inventory != null && inventory.getHolder() instanceof BazaarMenuHolder;
+    }
+
+    /**
+     * Puts a freshly built menu into the one the player has open, so nothing closes and the cursor stays put.
+     * False when it has to be opened instead: the size differs, or the title does and {@code sameTitle} is set.
+     */
+    static boolean repaint(Inventory open, Inventory built, boolean sameTitle) {
+        if (!(open.getHolder() instanceof BazaarMenuHolder shown) || !(built.getHolder() instanceof BazaarMenuHolder next)
+                || open.getSize() != built.getSize() || sameTitle && !shown.title.equals(next.title)) {
+            return false;
+        }
+        open.setContents(built.getContents());
+        return true;
     }
 
     @Override

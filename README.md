@@ -460,7 +460,9 @@ engine:
   another plugin's menu can't be used to get round it. Older RoyalSkyblock versions gate by command word;
   `command-aliases` labels now report `bazaar` as an alias, so those see `/shop` as `/bazaar` too.
 - **PlaceholderAPI** — `%royalbazaar_buy_<itemId>%`, `%royalbazaar_sell_<itemId>%`,
-  `%royalbazaar_mid_<itemId>%`. Item ids keep their namespace.
+  `%royalbazaar_mid_<itemId>%` in the economy's own format, and `%royalbazaar_buyprice_<itemId>%`,
+  `%royalbazaar_sellprice_<itemId>%`, `%royalbazaar_midprice_<itemId>%` as the plain number the menus show
+  (many economies print whole coins, which turns a price of 0.40 into 0). Item ids keep their namespace.
 
 ---
 
@@ -510,4 +512,3 @@ into a menu file, so a category added after an upgrade appears on its own.
 ### Known rough edges
 
 - **"Sell All" has no confirmation.** One click dumps your entire stack at market. Worth gating.
-- **The EconGuard veto is a permissive stub.** The seam is in place; the call isn't.

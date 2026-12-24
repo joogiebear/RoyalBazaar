@@ -121,12 +121,31 @@ class TradeModeGuiTest {
         doAnswer(inv -> { callback.set(inv.getArgument(2)); return null; })
                 .when(input).request(eq(player), anyList(), any());
         when(messages.lines(anyString(), anyList())).thenAnswer(inv -> inv.getArgument(1));
+        when(input.mayOpenMenu(player)).thenReturn(true);
         new AmountPrompt(service, gui, messages, input).begin(player, ID, true);
         when(service.buy(player, ID, 64)).thenReturn(CompletableFuture.completedFuture(
                 TradeResult.fail(TradeResult.Status.DISABLED, TradeSide.BUY, ID, "turned off")));
         callback.get().accept("64");
         verify(messages).send(player, "trade.failed", "&c{reason}", Map.of("reason", "turned off"));
         verify(gui).openProduct(player, ID);
+    }
+
+    @Test
+    void aTradeThatEndsAfterThePlayerOpenedSomethingElseLeavesItOpen() {
+        AtomicReference<Consumer<String>> callback = new AtomicReference<>();
+        doAnswer(inv -> { callback.set(inv.getArgument(2)); return null; })
+                .when(input).request(eq(player), anyList(), any());
+        when(messages.lines(anyString(), anyList())).thenAnswer(inv -> inv.getArgument(1));
+        when(service.buy(player, ID, 64)).thenReturn(CompletableFuture.completedFuture(
+                TradeResult.fail(TradeResult.Status.DISABLED, TradeSide.BUY, ID, "no")));
+        when(input.mayOpenMenu(player)).thenReturn(false);
+        new AmountPrompt(service, gui, messages, input).begin(player, ID, true);
+        callback.get().accept("64");
+        dispatcher().run(player, List.of(new MenuEffect("rbazaar_buy_amount_prompt", Map.of("item", ID))));
+        callback.get().accept("64");
+        verify(service, times(2)).buy(player, ID, 64);
+        verify(gui, never()).openProduct(any(), any());
+        verify(gui, never()).openBuy(any(), any());
     }
 
     @Test
