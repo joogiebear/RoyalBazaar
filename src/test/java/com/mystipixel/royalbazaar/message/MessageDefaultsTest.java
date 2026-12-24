@@ -137,6 +137,7 @@ class MessageDefaultsTest {
         MarketManager market = mock(MarketManager.class);
         VaultHook vault = mock(VaultHook.class);
         when(vault.formatPrice(anyDouble())).thenReturn("1.00");
+        when(vault.formatTotal(anyDouble())).thenReturn("1.00");
         BazaarService service = new BazaarService(market, mock(BazaarDatabase.class), mock(DbExecutor.class),
                 mock(PriceRefresher.class), vault, mock(EcoHook.class), mock(EconGuardHook.class),
                 mock(PluginConfig.class), messages, Logger.getLogger("test"));

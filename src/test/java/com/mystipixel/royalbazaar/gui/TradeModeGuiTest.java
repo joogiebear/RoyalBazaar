@@ -69,7 +69,7 @@ class TradeModeGuiTest {
         verify(service, never()).buy(any(), anyString(), anyLong());
         verify(service, never()).sell(any(), anyString(), anyLong());
         verify(service, never()).fillAmount(any(), anyString());
-        verify(service, never()).sellAll(any(), any());
+        verify(service, never()).sellAll(any(), anyCollection());
         verifyNoInteractions(input, prompt);
         verify(gui, never()).openBuy(any(), anyString());
         verify(player, never()).playSound(any(Location.class), any(Sound.class), anyFloat(), anyFloat());

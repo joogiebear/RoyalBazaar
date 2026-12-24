@@ -15,7 +15,6 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 
 /** Runs the effect list bound to a clicked slot. Unknown effect ids are ignored so a typo can't break a menu. */
 public final class EffectDispatcher {
@@ -194,8 +193,7 @@ public final class EffectDispatcher {
         if (view == null || view.sellAll() == null) {
             return;
         }
-        List<MarketItem> items = view.sellAll().shown().stream().map(market::get).filter(Objects::nonNull).toList();
-        service.sellAll(player, items).thenAccept(result -> {
+        service.sellAll(player, view.sellAll().shown()).thenAccept(result -> {
             sendSellAllSummary(messages, player, view.sellAll().name(), result);
             OpenView now = gui.viewOf(player);
             if (now != null && now.sellAll() != null) {

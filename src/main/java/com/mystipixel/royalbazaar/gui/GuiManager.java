@@ -271,13 +271,15 @@ public final class GuiManager {
         }
         OpenView view = new OpenView("bazaar_sell_all", categoryId, groupId, null);
         view.setPage(Math.max(1, page));
-        view.setSellAll(new OpenView.SellAllScope(scopeName, ids, plan.stream().map(line -> line.item().id()).toList()));
+        Map<String, Long> shown = new LinkedHashMap<>();
+        plan.forEach(line -> shown.put(line.item().id(), (long) line.amount()));
+        view.setSellAll(new OpenView.SellAllScope(scopeName, ids, shown));
 
         Map<String, String> ph = new HashMap<>();
         ph.put("rbazaar_sell_all_scope", scopeName);
         ph.put("rbazaar_sell_all_types", String.valueOf(plan.size()));
         ph.put("rbazaar_sell_all_units", String.format("%,d", plan.stream().mapToLong(BazaarService.SellAllLine::amount).sum()));
-        ph.put("rbazaar_sell_all_total", service.formatPrice(plan.stream().mapToDouble(BazaarService.SellAllLine::value).sum()));
+        ph.put("rbazaar_sell_all_total", service.formatTotal(plan.stream().mapToDouble(BazaarService.SellAllLine::value).sum()));
         Inventory inv = BazaarMenuHolder.create(tmpl.size(), Text.color(applyMap(tmpl.title(), ph)));
         tmpl.applyFiller(inv);
         placeFixedSlots(tmpl, inv, view, ph);
@@ -289,7 +291,7 @@ public final class GuiManager {
                 Map<String, String> item = service.placeholders(line.item(), player);
                 // the hotbar may be left out, so not what the player holds in all
                 item.put("rbazaar_held_amount", String.valueOf(line.amount()));
-                item.put("rbazaar_sell_value_all", service.formatPrice(line.value()));
+                item.put("rbazaar_sell_value_all", service.formatTotal(line.value()));
                 inv.setItem(slot, content.template().build(eco, item, content.lore()));
             });
         }
@@ -331,7 +333,7 @@ public final class GuiManager {
                         "rbazaar_item_display", service.displayName(trade.itemId()),
                         "rbazaar_history_side", service.sideName(trade.side()),
                         "rbazaar_history_amount", String.format("%,d", trade.quantity()),
-                        "rbazaar_history_total", service.formatPrice(trade.total()),
+                        "rbazaar_history_total", service.formatTotal(trade.total()),
                         "rbazaar_history_ago", service.ago(trade.ts()));
                 inv.setItem(slot, content.template().build(eco, ph, content.lore()));
                 view.bind(slot, resolveEffects(content.leftClick(), ph), resolveEffects(content.rightClick(), ph));
