@@ -22,6 +22,10 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
+import java.util.function.LongConsumer;
+import java.util.function.LongFunction;
 
 /**
  * The {@link BazaarMarket} API, and the admin tools behind {@code /bazaar admin} and {@code /bazaar reload}
@@ -143,9 +147,43 @@ public final class BazaarMarketService implements BazaarMarket {
                 scope.add(item);
             }
         }
-        return service.sellAll(player, scope).thenApply(result -> new SellAll(result.distinctItems(),
-                result.units(), result.proceeds(), result.blocked() + result.retry(),
-                result.refusal() == null ? null : result.refusal().message()));
+        return service.sellAll(player, scope).thenApply(BazaarMarketService::sellAll);
+    }
+
+    @Override
+    public String idOf(ItemStack stack) {
+        return service.listingOf(stack);
+    }
+
+    @Override
+    public CompletableFuture<Trade> sellFrom(Player player, String id, long amount,
+                                             LongFunction<CompletableFuture<Boolean>> take, LongConsumer giveBack) {
+        if (take == null || giveBack == null) {
+            throw new IllegalArgumentException("take and giveBack are required");
+        }
+        if (!mayTrade(player)) {
+            return CompletableFuture.completedFuture(refused());
+        }
+        return service.sellFrom(player, id, amount, take, giveBack).thenApply(BazaarMarketService::trade);
+    }
+
+    @Override
+    public CompletableFuture<SellAll> sellAllFrom(Player player, Map<String, Long> amounts,
+                                                  BiFunction<String, Long, CompletableFuture<Boolean>> take,
+                                                  BiConsumer<String, Long> giveBack) {
+        if (amounts == null || take == null || giveBack == null) {
+            throw new IllegalArgumentException("amounts, take and giveBack are required");
+        }
+        if (!mayTrade(player)) {
+            return CompletableFuture.completedFuture(new SellAll(0, 0, 0, 0, refused().message()));
+        }
+        return service.sellAllFrom(player, amounts, take, giveBack).thenApply(BazaarMarketService::sellAll);
+    }
+
+    private static SellAll sellAll(BazaarService.SellAllResult result) {
+        return new SellAll(result.distinctItems(), result.units(), result.proceeds(),
+                result.blocked() + result.retry(),
+                result.refusal() == null ? null : result.refusal().message(), result.skippedIds());
     }
 
     private static boolean mayTrade(Player player) {

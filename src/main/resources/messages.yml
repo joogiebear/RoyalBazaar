@@ -63,6 +63,8 @@ trade:
     # the database step failed after the money or items were taken; they are handed back
     failed-refunded: "The trade didn't go through. Your money has been returned."
     failed-returned: "The trade didn't go through. Your items have been returned."
+    # selling from another plugin's storage (sacks) that no longer holds the items
+    storage-changed: "Those items are no longer there. Please try again."
     # a second click while the first trade is still being saved
     busy: "Your last trade is still going through."
     # another server traded the item between your quote and your trade
