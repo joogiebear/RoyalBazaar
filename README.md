@@ -265,7 +265,7 @@ settings hold it back; all are off by default:
 
 ### Selling sacks
 
-With RoyalSacks, `trading.sell-all.include-sacks: true` in `config.yml` makes Sell All and `/bazaar sellall` sell what
+With RoyalSacks (a version after 2026.52.0), `trading.sell-all.include-sacks: true` in `config.yml` makes Sell All and `/bazaar sellall` sell what
 is in the player's sacks as well (off by default). `sell_all: false` and the confirm screen count for sacks too. For a
 button of its own, add one to `gui/bazaar_category.yml`; `sacks` can be `only`, `true` or `false`, whatever the setting:
 
