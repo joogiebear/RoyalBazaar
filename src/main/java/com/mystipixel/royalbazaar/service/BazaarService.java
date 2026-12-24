@@ -55,6 +55,7 @@ public final class BazaarService {
     private final Logger logger;
     // RoyalMayors' bazaar_spread multiplier for a player, 1.0 without it; read on the main thread only
     private final ToDoubleFunction<UUID> spreadModifier;
+    private volatile TradeGate gate = TradeGate.OPEN;
     // one trade (or sell-all run) per player at a time, so a double click can't spend the same quote twice
     private final BusyGuard<UUID> busy = new BusyGuard<>();
     private volatile boolean closed;
@@ -83,6 +84,11 @@ public final class BazaarService {
 
     public PluginConfig config() {
         return config;
+    }
+
+    /** What every trade asks before it starts, after the bazaar-closing check. Set once in onEnable. */
+    public void gate(TradeGate gate) {
+        this.gate = gate == null ? TradeGate.OPEN : gate;
     }
 
     /** Refuses new trades; trades already started still finish. For onDisable. */
@@ -252,6 +258,9 @@ public final class BazaarService {
         if (closed) {
             return TradeResult.fail(TradeResult.Status.ERROR, side, itemId,
                     messages.get("trade.reasons.closed", "The bazaar is closing. Please try again shortly."));
+        }
+        if (!gate.allows(player, side, itemId)) {
+            return TradeResult.fail(TradeResult.Status.CANCELLED, side, itemId, "");
         }
         if (!busy.tryEnter(player.getUniqueId())) {
             return TradeResult.fail(TradeResult.Status.BUSY, side, itemId,

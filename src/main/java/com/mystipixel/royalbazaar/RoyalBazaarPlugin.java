@@ -2,6 +2,7 @@ package com.mystipixel.royalbazaar;
 
 import com.mystipixel.royalbazaar.api.BazaarMarket;
 import com.mystipixel.royalbazaar.api.BazaarApi;
+import com.mystipixel.royalbazaar.api.BazaarPreTradeEvent;
 import com.mystipixel.royalbazaar.command.BazaarCommand;
 import com.mystipixel.royalbazaar.config.PluginConfig;
 import com.mystipixel.royalbazaar.data.BazaarDatabase;
@@ -17,9 +18,11 @@ import com.mystipixel.royalbazaar.hooks.EconGuardHook;
 import com.mystipixel.royalbazaar.hooks.EcoHook;
 import com.mystipixel.royalbazaar.hooks.EcoShopHook;
 import com.mystipixel.royalbazaar.hooks.RoyalMayorsBridge;
+import com.mystipixel.royalbazaar.hooks.SkyblockGate;
 import com.mystipixel.royalbazaar.hooks.VaultHook;
 import com.mystipixel.royalbazaar.market.MarketItem;
 import com.mystipixel.royalbazaar.market.MarketManager;
+import com.mystipixel.royalbazaar.market.TradeSide;
 import com.mystipixel.royalbazaar.service.BazaarMarketService;
 import com.mystipixel.royalbazaar.service.BazaarService;
 import com.mystipixel.royalbazaar.service.ReturnsListener;
@@ -152,6 +155,14 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         RoyalMayorsBridge mayors = new RoyalMayorsBridge(getLogger());
         this.service = new BazaarService(market, database, db, prices, vault, eco, guard, config, messages, getLogger(),
                 player -> mayors.multiplier(player, RoyalMayorsBridge.SPREAD_KEY));
+        service.gate((player, side, itemId) -> {
+            BazaarPreTradeEvent event = new BazaarPreTradeEvent(player, side == TradeSide.BUY, itemId);
+            getServer().getPluginManager().callEvent(event);
+            return !event.isCancelled();
+        });
+        SkyblockGate skyblockGate = new SkyblockGate(getLogger());
+        getServer().getPluginManager().registerEvents(skyblockGate, this);
+        skyblockGate.registerIfEnabled(getServer().getPluginManager().getPlugin(SkyblockGate.SKYBLOCK));
         this.menus = new MenuManager(this);
         itemNames.reload(new File(getDataFolder(), "lang"), getLogger());
         this.gui = new GuiManager(menus, market, service, eco, itemNames, messages);
@@ -177,7 +188,7 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
 
         scheduleTasks();
         // registered last, once trading works; Bukkit drops it again when the plugin disables
-        getServer().getServicesManager().register(BazaarApi.class, new BazaarApi(service), this, ServicePriority.Normal);
+        getServer().getServicesManager().register(BazaarApi.class, new BazaarApi(service, messages), this, ServicePriority.Normal);
         getServer().getServicesManager().register(BazaarMarket.class, admin, this, ServicePriority.Normal);
 
         if (getServer().getPluginManager().isPluginEnabled("PlaceholderAPI")) {

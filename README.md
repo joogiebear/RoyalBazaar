@@ -454,6 +454,11 @@ engine:
   actions with the command's checks and messages; a registered `api.BazaarMenu` draws `/bazaar` and
   `/bazaar admin` in place of the Bazaar's menus. All through Bukkit's `ServicesManager`.
 - **RoyalMayors** — mayor perks can lower a player's spread (see "Mayor spread discounts").
+- **RoyalSkyblock** — every trade fires a cancellable `api.BazaarPreTradeEvent` (feature `bazaar.buy` or
+  `bazaar.sell`), whatever started it: the menus, a `command-aliases` label, `BazaarApi` or `BazaarMarket`.
+  RoyalSkyblock's gamemode gate cancels it for profiles that block the Bazaar (Ironman), so an alias or
+  another plugin's menu can't be used to get round it. Older RoyalSkyblock versions gate by command word;
+  `command-aliases` labels now report `bazaar` as an alias, so those see `/shop` as `/bazaar` too.
 - **PlaceholderAPI** — `%royalbazaar_buy_<itemId>%`, `%royalbazaar_sell_<itemId>%`,
   `%royalbazaar_mid_<itemId>%`. Item ids keep their namespace.
 

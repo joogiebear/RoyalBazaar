@@ -1,5 +1,7 @@
 package com.mystipixel.royalbazaar.api;
 
+import com.mystipixel.royalbazaar.message.MessageManager;
+import com.mystipixel.royalbazaar.service.BazaarMarketService;
 import com.mystipixel.royalbazaar.service.BazaarService;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
@@ -11,22 +13,26 @@ import java.util.concurrent.CompletableFuture;
  * ready to trade. Only JDK and Bukkit types cross it, so a caller can reach it by reflection without
  * compiling against RoyalBazaar. Call it from the main thread.
  *
- * <p>Buys go through the same path as a player's own: EconGuard's veto, the one-trade-at-a-time guard,
+ * <p>Buys go through the same path as a player's own: the {@code royalbazaar.use} permission, the
+ * {@link BazaarPreTradeEvent} (RoyalSkyblock's Ironman gate), EconGuard's veto, the one-trade-at-a-time guard,
  * the trade log, and the price moving along the curve for every server sharing the database.
  */
 public final class BazaarApi {
 
     /**
      * How a buy ended. {@code cost} is what was charged and {@code message} is null on success; on a
-     * refusal nothing was charged and {@code message} is the reason, worded for the player.
+     * refusal nothing was charged and {@code message} is the reason, worded for the player. It is empty when
+     * another plugin cancelled the {@link BazaarPreTradeEvent}: that plugin has told the player.
      */
     public record Purchase(boolean ok, long amount, double cost, String message) {
     }
 
     private final BazaarService service;
+    private final MessageManager messages;
 
-    public BazaarApi(BazaarService service) {
+    public BazaarApi(BazaarService service, MessageManager messages) {
         this.service = service;
+        this.messages = messages;
     }
 
     /**
@@ -55,6 +61,10 @@ public final class BazaarApi {
     public CompletableFuture<Purchase> buy(Player player, String itemId, long amount, double maxCost, double markup) {
         if (!(maxCost > 0) || !(markup > 0)) {
             throw new IllegalArgumentException("maxCost and markup must be positive, got " + maxCost + " and " + markup);
+        }
+        if (!player.hasPermission(BazaarMarketService.USE)) {
+            return CompletableFuture.completedFuture(new Purchase(false, 0, 0,
+                    messages.get("trade.reasons.no-permission", "You may not trade at the bazaar.")));
         }
         BazaarService.BuyTerms terms = new BazaarService.BuyTerms(Math.max(1.0, markup), maxCost, true);
         return service.buy(player, itemId, amount, terms)

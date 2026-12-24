@@ -291,6 +291,37 @@ class BazaarServiceTest {
     }
 
     @Test
+    void cancelledPreTradeRefusesSilentlyBeforeAnythingMoves() throws SQLException {
+        List<TradeSide> asked = new java.util.ArrayList<>();
+        service.gate((p, side, id) -> {
+            asked.add(side);
+            return false;
+        });
+        TradeResult sale = await(service.sell(player, item.id(), 8));
+        assertEquals(TradeResult.Status.CANCELLED, sale.status());
+        assertEquals("", sale.message(), "the plugin that cancelled explains");
+        assertEquals(14, heldCustom());
+        var all = await(service.sellAll(player, List.of(item)));
+        assertEquals(TradeResult.Status.CANCELLED, all.refusal().status());
+        assertEquals(List.of(TradeSide.SELL, TradeSide.SELL), asked);
+        verify(vault, never()).deposit(any(), anyDouble());
+        assertNoSaleRecorded();
+        // nothing was left holding the one-trade-at-a-time guard
+        service.gate(TradeGate.OPEN);
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        assertTrue(await(service.sell(player, item.id(), 8)).ok());
+    }
+
+    @Test
+    void cancelledPreTradeRefusesABuyWithoutCharging() {
+        readyToBuy(TradeMode.BOTH);
+        service.gate((p, side, id) -> side != TradeSide.BUY);
+        TradeResult result = await(service.buy(player, item.id(), 10));
+        assertEquals(TradeResult.Status.CANCELLED, result.status());
+        verify(vault, never()).withdraw(any(), anyDouble());
+    }
+
+    @Test
     void buyOverTheOrderCapIsRefusedBeforeAnyMoneyMoves() {
         when(config.maxOrder()).thenReturn(64L);
         TradeResult result = await(service.buy(player, item.id(), 65));
