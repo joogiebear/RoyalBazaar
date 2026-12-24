@@ -1027,6 +1027,73 @@ class BazaarServiceTest {
         verify(inventory, never()).addItem(any(ItemStack[].class));
     }
 
+    // sacks holding {@code amount} of the item; what is taken and given back adds up in the returned counter
+    private AtomicInteger inSacks(int amount) {
+        AtomicInteger left = new AtomicInteger(amount);
+        service.sacks((who, ids) -> new Sacks.Stored() {
+            @Override
+            public java.util.Map<String, Long> amounts() {
+                return ids.contains(item.id()) ? java.util.Map.of(item.id(), (long) amount) : java.util.Map.of();
+            }
+
+            @Override
+            public CompletableFuture<Boolean> take(String id, long n) {
+                boolean enough = left.get() >= n;
+                if (enough) {
+                    left.addAndGet((int) -n);
+                }
+                return CompletableFuture.completedFuture(enough);
+            }
+
+            @Override
+            public void giveBack(String id, long n) {
+                left.addAndGet((int) n);
+            }
+        });
+        return left;
+    }
+
+    @Test
+    void sellAllCanSellTheInventoryTheSacksOrBoth() {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        AtomicInteger sacks = inSacks(100);
+        assertEquals(14, service.sellAllPlan(player, List.of(item)).getFirst().amount(), "the inventory alone by default");
+        var line = service.sellAllPlan(player, List.of(item), SellSource.BOTH).getFirst();
+        assertEquals(114, line.amount());
+        assertEquals(100, service.sellAllPlan(player, List.of(item), SellSource.SACKS).getFirst().amount());
+
+        var both = await(service.sellAll(player, List.of(item), SellSource.BOTH));
+        assertEquals(1, both.distinctItems(), "one item type, though from two places");
+        assertEquals(114, both.units());
+        assertEquals(line.value(), both.proceeds(), 1e-6);
+        assertEquals(0, sacks.get());
+        assertEquals(0, heldCustom());
+
+        sacks = inSacks(30);
+        storage.set(new ItemStack[] { stack(5, customMetadata), null });
+        assertEquals(5, await(service.sellAll(player, List.of(item))).units());
+        assertEquals(30, sacks.get());
+        storage.set(new ItemStack[] { stack(5, customMetadata), null });
+        assertEquals(20, await(service.sellAll(player, java.util.Map.of(), java.util.Map.of(item.id(), 20L))).units(),
+                "no more than was listed");
+        assertEquals(10, sacks.get());
+        assertEquals(5, heldCustom());
+    }
+
+    @Test
+    void sacksGetTheirItemsBackWhenTheSaleIsRefused() throws SQLException {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(false);
+        AtomicInteger sacks = inSacks(100);
+        assertTrue(await(service.sellAll(player, List.of(item), SellSource.SACKS)).soldNothing());
+        assertEquals(100, sacks.get());
+        var both = await(service.sellAll(player, List.of(item), SellSource.BOTH));
+        assertTrue(both.soldNothing());
+        assertEquals(1, both.retry(), "not tried again from the sacks once the inventory's part was refused");
+        assertEquals(100, sacks.get());
+        assertEquals(14, heldCustom());
+        assertNoSaleRecorded();
+    }
+
     // a profile the test can change, as RoyalSkyblock's switches and joins do
     private AtomicReference<UUID> onProfile(UUID first) {
         AtomicReference<UUID> active = new AtomicReference<>(first);

@@ -13,6 +13,7 @@ import com.mystipixel.royalbazaar.market.MarketManager;
 import com.mystipixel.royalbazaar.market.TradeSide;
 import com.mystipixel.royalbazaar.message.MessageManager;
 import com.mystipixel.royalbazaar.service.BazaarService;
+import com.mystipixel.royalbazaar.service.SellSource;
 import com.mystipixel.royalbazaar.util.ItemNames;
 import com.mystipixel.royalbazaar.util.Text;
 import org.bukkit.Bukkit;
@@ -261,19 +262,27 @@ public final class GuiManager {
      * The screen that lists what a sell-all would sell, for {@code ids} (all of them, or a category's or
      * group's). Back leads to the group or category given. False when there is nothing to sell.
      */
-    public boolean openSellAll(Player player, String scopeName, List<String> ids, String categoryId, String groupId,
-                               int page) {
+    public boolean openSellAll(Player player, String scopeName, List<String> ids, SellSource source, String categoryId,
+                               String groupId, int page) {
         MenuTemplate tmpl = menus.get("bazaar_sell_all");
         List<MarketItem> scope = ids.stream().map(market::get).filter(Objects::nonNull).toList();
-        List<BazaarService.SellAllLine> plan = service.sellAllPlan(player, scope);
+        List<BazaarService.SellAllLine> plan = service.sellAllPlan(player, scope, source);
         if (plan.isEmpty()) {
             return false;
         }
         OpenView view = new OpenView("bazaar_sell_all", categoryId, groupId, null);
         view.setPage(Math.max(1, page));
         Map<String, Long> shown = new LinkedHashMap<>();
-        plan.forEach(line -> shown.put(line.item().id(), (long) line.amount()));
-        view.setSellAll(new OpenView.SellAllScope(scopeName, ids, shown));
+        Map<String, Long> shownStored = new LinkedHashMap<>();
+        for (BazaarService.SellAllLine line : plan) {
+            if (line.held() > 0) {
+                shown.put(line.item().id(), line.held());
+            }
+            if (line.stored() > 0) {
+                shownStored.put(line.item().id(), line.stored());
+            }
+        }
+        view.setSellAll(new OpenView.SellAllScope(scopeName, ids, source, shown, shownStored));
 
         Map<String, String> ph = new HashMap<>();
         ph.put("rbazaar_sell_all_scope", scopeName);
@@ -473,7 +482,8 @@ public final class GuiManager {
                 case "bazaar_trends" -> openTrends(player);
                 case "bazaar_history" -> openHistory(player, v.history(), v.page());
                 case "bazaar_sell_all" -> {
-                    if (!openSellAll(player, v.sellAll().name(), v.sellAll().ids(), v.categoryId(), v.groupId(), v.page())) {
+                    if (!openSellAll(player, v.sellAll().name(), v.sellAll().ids(), v.sellAll().source(),
+                            v.categoryId(), v.groupId(), v.page())) {
                         openParent(player, v);
                     }
                 }

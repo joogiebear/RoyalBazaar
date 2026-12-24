@@ -263,6 +263,26 @@ settings hold it back; all are off by default:
 - `trading.sell-all.confirm` first opens a screen (`gui/bazaar_sell_all.yml`) with the items, amounts and
   total, and sells only those after a click.
 
+### Selling sacks
+
+With RoyalSacks, `trading.sell-all.include-sacks: true` in `config.yml` makes Sell All and `/bazaar sellall` sell what
+is in the player's sacks as well (off by default). `sell_all: false` and the confirm screen count for sacks too. For a
+button of its own, add one to `gui/bazaar_category.yml`; `sacks` can be `only`, `true` or `false`, whatever the setting:
+
+```yaml
+  - item: bundle name:"&aSell Sacks"
+    lore:
+      - "&7Sells what is in your sacks."
+    row: 6
+    column: 7
+    left-click:
+      - id: rbazaar_sell_all
+        args:
+          sacks: only
+```
+
+Items go straight from the sacks of the profile the player is on. If a sale doesn't go through they are put back there.
+
 ### The spread is your inflation sink
 
 Buy price is `mid × (1 + spread/2)`, sell price is `mid × (1 − spread/2)`. Every round trip through

@@ -19,6 +19,7 @@ import com.mystipixel.royalbazaar.hooks.EconGuardHook;
 import com.mystipixel.royalbazaar.hooks.LibreforgeTriggers;
 import com.mystipixel.royalbazaar.hooks.EcoHook;
 import com.mystipixel.royalbazaar.hooks.EcoShopHook;
+import com.mystipixel.royalbazaar.hooks.SacksHook;
 import com.mystipixel.royalbazaar.hooks.SkyblockGate;
 import com.mystipixel.royalbazaar.hooks.SkyblockProfiles;
 import com.mystipixel.royalbazaar.hooks.VaultHook;
@@ -201,6 +202,7 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         service.profiles(profiles);
         getServer().getPluginManager().registerEvents(profiles, this);
         profiles.registerIfEnabled(getServer().getPluginManager().getPlugin(SkyblockGate.SKYBLOCK));
+        service.sacks(new SacksHook(id -> eco.create(id, 1), getLogger()));
         this.menus = new MenuManager(this, config.files(), config::currency);
         itemNames.reload(new File(getDataFolder(), "lang"), getLogger());
         this.gui = new GuiManager(menus, market, service, eco, itemNames, messages);

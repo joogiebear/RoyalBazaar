@@ -30,6 +30,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -75,6 +76,7 @@ public final class BazaarService {
     private DbExecutor slowReads;
     private volatile TradeGate gate = TradeGate.OPEN;
     private Profiles profiles = Profiles.NONE;
+    private Sacks sacks = Sacks.NONE;
     private final SkyblockSave saver;
     // one trade (or sell-all run) per player at a time, so a double click can't spend the same quote twice
     private final BusyGuard<UUID> busy = new BusyGuard<>();
@@ -128,6 +130,16 @@ public final class BazaarService {
     /** Where a player's profile is read from. Set once in onEnable. */
     public void profiles(Profiles source) {
         this.profiles = source;
+    }
+
+    /** What a sell-all can sell besides the inventory. Set once in onEnable. */
+    public void sacks(Sacks source) {
+        this.sacks = source;
+    }
+
+    /** Where a sell-all takes from unless the button says otherwise. */
+    public SellSource sellAllSource() {
+        return config.sellAllIncludesSacks() ? SellSource.BOTH : SellSource.INVENTORY;
     }
 
     /** Whether a trade of this player is still going through. */
@@ -567,6 +579,13 @@ public final class BazaarService {
             return new SellAllResult(distinctItems, units, proceeds, blocked, retry, null, skipping(result.itemId()));
         }
 
+        // more of the item just sold, from another place
+        SellAllResult plusMore(TradeResult result) {
+            SellAllResult sum = plus(result);
+            return !result.ok() ? sum
+                    : new SellAllResult(distinctItems, sum.units, sum.proceeds, blocked, retry, null, skippedIds);
+        }
+
         // an id listed as skipped, for callers that say which items didn't sell
         SellAllResult skip(String itemId) {
             return new SellAllResult(distinctItems, units, proceeds, blocked, retry, refusal, skipping(itemId));
@@ -582,25 +601,40 @@ public final class BazaarService {
         }
     }
 
-    /** One item type a sell-all would sell: how many, and what they pay on their own right now. */
-    public record SellAllLine(MarketItem item, int amount, double value) {
+    /**
+     * One item type a sell-all would sell: how many from the inventory and how many from sacks, and what they
+     * pay together right now.
+     */
+    public record SellAllLine(MarketItem item, long held, long stored, double value) {
+        public long amount() {
+            return held + stored;
+        }
+    }
+
+    /** What a sell-all of the inventory would sell now, in the order of {@code scope}. */
+    public List<SellAllLine> sellAllPlan(Player player, Collection<MarketItem> scope) {
+        return sellAllPlan(player, scope, SellSource.INVENTORY);
     }
 
     /** What {@link #sellAll} would sell now, in the order of {@code scope}. Prices can still move before it runs. */
-    public List<SellAllLine> sellAllPlan(Player player, Collection<MarketItem> scope) {
+    public List<SellAllLine> sellAllPlan(Player player, Collection<MarketItem> scope, SellSource source) {
+        List<MarketItem> sellable = scope.stream().filter(item -> inSellAll(item) && !item.frozen()).toList();
+        Map<String, Long> inSacks = storedOf(player, sellable, source).amounts();
         List<SellAllLine> plan = new ArrayList<>();
-        for (MarketItem item : scope) {
-            if (!inSellAll(item) || item.frozen()) {
-                continue;
-            }
-            int held = held(player, item.id(), sellAllFrom());
-            double value = held <= 0 ? 0
-                    : vault.payout(PricingEngine.sellProceeds(curveFor(item, player), item.mid(), held));
+        for (MarketItem item : sellable) {
+            long held = source.inventory() ? held(player, item.id(), sellAllFrom()) : 0;
+            long stored = inSacks.getOrDefault(item.id(), 0L);
+            double value = held + stored <= 0 ? 0
+                    : vault.payout(PricingEngine.sellProceeds(curveFor(item, player), item.mid(), held + stored));
             if (value > 0) {
-                plan.add(new SellAllLine(item, held, value));
+                plan.add(new SellAllLine(item, held, stored, value));
             }
         }
         return plan;
+    }
+
+    private Sacks.Stored storedOf(Player player, Collection<MarketItem> items, SellSource source) {
+        return source.sacks() ? sacks.stored(player, items.stream().map(MarketItem::id).toList()) : Sacks.Stored.NOTHING;
     }
 
     private static boolean inSellAll(MarketItem item) {
@@ -630,18 +664,37 @@ public final class BazaarService {
         return sellAll(player, all);
     }
 
+    /** {@link #sellAll(Player, Collection)}, from the inventory, the player's sacks or both. */
+    public CompletableFuture<SellAllResult> sellAll(Player player, Collection<MarketItem> scope, SellSource source) {
+        Map<String, Long> all = new LinkedHashMap<>();
+        for (MarketItem listed : scope) {
+            all.put(listed.id(), Long.MAX_VALUE);
+        }
+        return sellAll(player, source.inventory() ? all : Map.of(), source.sacks() ? all : Map.of());
+    }
+
     /** {@link #sellAll(Player, Collection)} for the items in {@code amounts}, at most that many of each. */
     public CompletableFuture<SellAllResult> sellAll(Player player, Map<String, Long> amounts) {
+        return sellAll(player, amounts, Map.of());
+    }
+
+    /** Sells at most {@code held} of each item from the inventory and at most {@code stored} from the player's sacks. */
+    public CompletableFuture<SellAllResult> sellAll(Player player, Map<String, Long> held, Map<String, Long> stored) {
         TradeResult refused = refuseStart(player, TradeSide.SELL, null);
         if (refused != null) {
             return CompletableFuture.completedFuture(new SellAllResult(0, 0, 0, 0, 0, refused));
         }
         UUID owner = player.getUniqueId();
         int firstSlot = sellAllFrom();
+        // read once: every take is checked against the sacks' own count again
+        Sacks.Stored inSacks = stored.isEmpty() ? Sacks.Stored.NOTHING : storedOf(player, stored.keySet().stream()
+                .map(market::get).filter(item -> item != null && inSellAll(item)).toList(), SellSource.SACKS);
+        Set<String> ids = new LinkedHashSet<>(held.keySet());
+        ids.addAll(stored.keySet());
         CompletableFuture<SellAllResult> run = CompletableFuture.completedFuture(new SellAllResult(0, 0, 0, 0));
-        for (Map.Entry<String, Long> line : new LinkedHashMap<>(amounts).entrySet()) {
-            String id = line.getKey();
-            long most = line.getValue();
+        for (String id : ids) {
+            long most = held.getOrDefault(id, 0L);
+            long mostStored = Math.min(stored.getOrDefault(id, 0L), inSacks.amounts().getOrDefault(id, 0L));
             run = run.thenCompose(sofar -> {
                 // looked up again: the caller's collection can predate a reload that changed the mode
                 MarketItem item = market.get(id);
@@ -651,10 +704,13 @@ public final class BazaarService {
                 if (current == null) {
                     return CompletableFuture.completedFuture(sofar);
                 }
-                if (item == null || !inSellAll(item) || held(current, id, firstSlot) <= 0) {
+                if (item == null || !inSellAll(item)) {
                     return CompletableFuture.completedFuture(sofar);
                 }
-                return startSell(current, id, most, firstSlot).thenApply(sofar::plus);
+                CompletableFuture<SellAllResult> fromInventory = most <= 0 || held(current, id, firstSlot) <= 0
+                        ? CompletableFuture.completedFuture(sofar)
+                        : startSell(current, id, most, firstSlot).thenApply(sofar::plus);
+                return fromInventory.thenCompose(after -> sellStored(player, id, mostStored, inSacks, sofar, after));
             });
         }
         return run.handle((result, failure) -> {
@@ -667,6 +723,19 @@ public final class BazaarService {
             return new SellAllResult(0, 0, 0, 0, 0, TradeResult.fail(TradeResult.Status.ERROR, TradeSide.SELL, null,
                     messages.get("trade.reasons.generic", "Trade failed.")));
         });
+    }
+
+    // the sacks' part of one item in a sell-all; sofar is the run before that item, after includes its inventory part
+    private CompletableFuture<SellAllResult> sellStored(Player player, String id, long amount, Sacks.Stored inSacks,
+                                                        SellAllResult sofar, SellAllResult after) {
+        Player current = live(player);
+        boolean refused = after.blocked() > sofar.blocked() || after.retry() > sofar.retry();
+        if (amount <= 0 || refused || current == null || closed) {
+            return CompletableFuture.completedFuture(after);
+        }
+        boolean sold = after.distinctItems() > sofar.distinctItems();
+        return startSellFrom(current, id, amount, n -> inSacks.take(id, n), n -> inSacks.giveBack(id, n))
+                .thenApply(result -> sold ? after.plusMore(result) : after.plus(result));
     }
 
     /**

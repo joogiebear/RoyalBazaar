@@ -51,6 +51,9 @@ trading:
     confirm: false
     # Never sell what is in the hotbar.
     skip-hotbar: false
+    # With RoyalSacks: also sell what is in the player's sacks. A menu button can choose for itself with
+    # "sacks: true", "false" or "only" under the args of rbazaar_sell_all.
+    include-sacks: false
   # Keep every item EcoShop also trades inside EcoShop's buy/sell range (spread included), even
   # without npc_floor / npc_ceiling. Outside it, players can buy from one and sell to the other at a
   # profit. Turn off only if the two shops deliberately disagree.

@@ -87,7 +87,7 @@ buy:
   # the "fill inventory" button when nothing fits or nothing is affordable
   cannot-fill: "&cNo room in your inventory, or not enough money to fill it."
 
-# Sell-all button and /bazaar sellall. {scope} is scope-group, scope-inventory or a category name.
+# Sell-all button and /bazaar sellall. {scope} is one of the scope- texts below or a category name.
 sell-all:
   nothing: "&eNothing in {scope} could be sold here."
   done: "&aSold &f{units}&a from &f{items}&a item type(s) for &6${proceeds}&a."
@@ -96,6 +96,9 @@ sell-all:
   retry: "&e{count} item type(s) were handed back because the price changed or the sale didn't go through. Try again."
   scope-group: "this group"
   scope-inventory: "your inventory"
+  # when sacks are sold too, or only sacks (RoyalSacks)
+  scope-both: "your inventory and sacks"
+  scope-sacks: "your sacks"
   players-only: "Only players can sell to the bazaar."
 
 # /bazaar history and /bazaar admin history <player> [page]

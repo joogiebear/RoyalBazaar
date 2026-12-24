@@ -176,6 +176,11 @@ public final class PluginConfig {
         return config.yaml().getBoolean("trading.sell-all.confirm", false);
     }
 
+    /** Whether "sell all" also sells what is in the player's sacks (RoyalSacks). */
+    public boolean sellAllIncludesSacks() {
+        return config.yaml().getBoolean("trading.sell-all.include-sacks", false);
+    }
+
     /** Whether "sell all" leaves the hotbar alone. */
     public boolean sellAllSkipsHotbar() {
         return config.yaml().getBoolean("trading.sell-all.skip-hotbar", false);
