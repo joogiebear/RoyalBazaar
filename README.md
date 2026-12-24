@@ -200,7 +200,8 @@ A linked item needs no `base_price`; its base, limits, elasticity and reversion 
 `spread`, `trade_mode`, `group`, `display` and `sell_all` stay its own. Trading either one moves both, and
 freezing or setting the price of either one does so for both. With the EcoShop guard on, the shared price stays
 inside EcoShop's prices for every item in the family. The other item can be in any category but can't be linked
-itself: link the whole family to one item. Nothing is linked by default.
+itself: link the whole family to one item. Nothing is linked by default. If you remove a link later, the item goes
+back to the price and freeze it had before; `/bz admin reset <item>` starts it at its base price instead.
 
 ### Buy-only and sell-only items
 
@@ -345,7 +346,7 @@ category-rail:
 Which category `/bazaar` opens is `default-category` in `config.yml`; leave it empty and the first
 configured category is used. `/bazaar <category>` opens one by its file name or by a name listed in
 its optional `aliases`, ignoring case; a file name wins over another category's alias. Use one-word
-names other than `reload`, `price`, `sellall` and `admin`. Tab completion offers the aliases (the id
+names other than `reload`, `price`, `sellall`, `history` and `admin`. Tab completion offers the aliases (the id
 when there are none):
 
 ```yaml

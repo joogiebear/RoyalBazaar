@@ -135,13 +135,13 @@ public final class BazaarService {
     /** Units and coins per item since {@code sinceTs}, over every server. Completes on the main thread. */
     public CompletableFuture<Map<String, BazaarDatabase.Flow>> flowSince(long sinceTs) {
         return slowReads.submit("read money flow", () -> database.flowSince(sinceTs))
-                .thenApplyAsync(flow -> flow, db.mainThread());
+                .whenCompleteAsync((flow, failure) -> { }, db.mainThread());
     }
 
     /** The player's newest trades. Completes on the main thread. */
     public CompletableFuture<List<BazaarDatabase.LoggedTrade>> history(UUID player, int limit, int offset) {
         return slowReads.submit("read trades of " + player, () -> database.history(player, limit, offset))
-                .thenApplyAsync(trades -> trades, db.mainThread());
+                .whenCompleteAsync((trades, failure) -> { }, db.mainThread());
     }
 
     /** What to call an item id in a list of old trades; the item may no longer be sold here. */
@@ -786,7 +786,8 @@ public final class BazaarService {
             });
         }
         // the items were never in the inventory, so there is no player file to save
-        recordLocally(player, itemId, TradeSide.SELL, qty, proceeds);
+        Player seller = live(player);
+        recordLocally(seller != null ? seller : player, itemId, TradeSide.SELL, qty, proceeds);
         return CompletableFuture.completedFuture(TradeResult.ok(TradeSide.SELL, itemId, qty, proceeds));
     }
 
@@ -978,7 +979,7 @@ public final class BazaarService {
             // a sell-all fold into one a second
             saver.saveNowAsync(seller.getUniqueId());
         }
-        recordLocally(player, itemId, TradeSide.SELL, qty, proceeds);
+        recordLocally(seller != null ? seller : player, itemId, TradeSide.SELL, qty, proceeds);
         return CompletableFuture.completedFuture(TradeResult.ok(TradeSide.SELL, itemId, qty, proceeds));
     }
 

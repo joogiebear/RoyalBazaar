@@ -138,6 +138,7 @@ public final class MarketItem {
         this.version = -1;
         apply(new StateRow(id, source.mid * ratio, source.midYesterday * ratio, source.frozen, source.version,
                 source.updatedAt));
+        this.emaShort = source.emaShort * ratio;
         setWeekStats(source.midWeekAgo * ratio, source.weekLow * ratio, source.weekHigh * ratio);
     }
 

@@ -92,38 +92,40 @@ public final class MarketManager {
     // gives every item with linked_to the curve of the item it names; those whose link can't work are not listed
     private void link(EcoShopHook shop) {
         linked.clear();
-        Map<String, MarketItem> targets = new LinkedHashMap<>();
+        List<String> unlisted = new ArrayList<>();
+        Map<String, Map<MarketItem, Double>> families = new LinkedHashMap<>();
         for (MarketItem item : List.copyOf(byId.values())) {
             if (item.wantedLink() == null) {
                 continue;
             }
             MarketItem target = lookup(item.wantedLink().id());
-            String problem = target == null ? "which is not listed"
-                    : target.wantedLink() != null ? "which is itself linked or this same item; link both to one item" : null;
-            double ratio = item.wantedLink().ratio();
-            if (problem == null) {
-                double[] range = category(item.categoryId())
-                        .linkedRange(shop, item, target.floor() * ratio, target.ceiling() * ratio);
-                if (range != null) {
-                    if (range[0] != target.floor() * ratio || range[1] != target.ceiling() * ratio) {
-                        byId.replace(target.id(), target.withRange(range[0] / ratio, range[1] / ratio));
-                    }
-                    targets.put(item.id(), target);
-                    continue;
-                }
-                // linkedRange has said why
-            } else {
-                logger.warning("[category " + item.categoryId() + "] item '" + item.id() + "' has linked_to '"
-                        + item.wantedLink().id() + "', " + problem + "; skipping.");
+            if (target != null && target.wantedLink() == null) {
+                families.computeIfAbsent(target.id(), id -> new LinkedHashMap<>()).put(item, item.wantedLink().ratio());
+                continue;
             }
-            byId.remove(item.id());
+            logger.warning("[category " + item.categoryId() + "] item '" + item.id() + "' has linked_to '"
+                    + item.wantedLink().id() + "', " + (target == null ? "which is not listed"
+                    : "which is itself linked or this same item; link both to one item") + "; skipping.");
+            unlisted.add(item.id());
         }
-        // only now, when every shared range is final
-        targets.forEach((id, target) -> {
-            MarketItem item = byId.get(id).linkedTo(byId.get(target.id()), byId.get(id).wantedLink().ratio());
-            byId.replace(id, item);
-            linked.computeIfAbsent(target.id(), key -> new ArrayList<>()).add(item);
+        families.forEach((targetId, family) -> {
+            MarketItem target = byId.get(targetId);
+            double[] range = category(target.categoryId()).familyRange(shop, target, family);
+            if (range == null) {
+                family.keySet().forEach(item -> unlisted.add(item.id()));     // familyRange has said why
+                return;
+            }
+            if (range[0] != target.floor() || range[1] != target.ceiling()) {
+                target = target.withRange(range[0], range[1]);
+                byId.replace(targetId, target);
+            }
+            for (Map.Entry<MarketItem, Double> member : family.entrySet()) {
+                MarketItem item = member.getKey().linkedTo(target, member.getValue());
+                byId.replace(item.id(), item);
+                linked.computeIfAbsent(targetId, id -> new ArrayList<>()).add(item);
+            }
         });
+        unlisted.forEach(byId::remove);
     }
 
     // one key per physical item

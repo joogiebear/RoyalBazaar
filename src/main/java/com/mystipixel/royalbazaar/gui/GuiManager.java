@@ -49,6 +49,7 @@ public final class GuiManager {
     private final ItemNames itemNames;
     private final MessageManager messages;
 
+    private boolean closed;
     private final Map<UUID, OpenView> views = new HashMap<>();
 
     /** How a menu that is already open is drawn again. */
@@ -69,6 +70,11 @@ public final class GuiManager {
         this.market = market;
         this.service = service;
         this.eco = eco;
+    }
+
+    /** Opens nothing from now on. For onDisable: without the click listener a menu is a free chest. */
+    public void close() {
+        closed = true;
     }
 
     public OpenView viewOf(Player player) {
@@ -166,6 +172,9 @@ public final class GuiManager {
     }
 
     private void show(Player player, MenuTemplate tmpl, Inventory built, OpenView view) {
+        if (closed) {
+            return;
+        }
         Redraw redraw = refreshing.get(player.getUniqueId());
         // a live update keeps the old title: a new one means a new window, which moves the cursor
         OpenView before = views.get(player.getUniqueId());
@@ -173,6 +182,10 @@ public final class GuiManager {
         if (redraw == null || !sameMenu || !BazaarMenuHolder.repaint(player.getOpenInventory().getTopInventory(), built,
                 redraw == Redraw.AFTER_ACTION)) {
             player.openInventory(built);
+        }
+        if (!BazaarMenuHolder.isMenu(player.getOpenInventory().getTopInventory())) {
+            forget(player);     // another plugin refused the menu
+            return;
         }
         if (redraw == null) {
             playOpen(player, tmpl);
@@ -434,7 +447,9 @@ public final class GuiManager {
     public void refreshPrices() {
         for (Map.Entry<UUID, OpenView> open : List.copyOf(views.entrySet())) {
             Player player = Bukkit.getPlayer(open.getKey());
-            if (player != null && (open.getValue().itemId() != null || open.getValue().sellAll() != null)) {
+            if (player != null && !BazaarMenuHolder.isMenu(player.getOpenInventory().getTopInventory())) {
+                forget(player);     // never open a menu over whatever they have open instead
+            } else if (player != null && (open.getValue().itemId() != null || open.getValue().sellAll() != null)) {
                 redraw(player, Redraw.LIVE);
             }
         }

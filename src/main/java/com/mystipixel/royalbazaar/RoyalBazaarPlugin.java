@@ -296,6 +296,9 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         if (textInput != null) {
             textInput.shutdown();
         }
+        if (gui != null) {
+            gui.close();
+        }
         cancelTasks();
         // menu icons are real item stacks; without our click listener an open menu is a free chest
         for (Player player : getServer().getOnlinePlayers()) {
