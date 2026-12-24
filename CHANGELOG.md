@@ -1,3 +1,31 @@
+## 2026.52.2 - 2026-12-24
+
+### Before you update
+- **Update these together:** RoyalBazaar 2026.52.2, RoyalSkyblock 2026.52.1 and royalskyblock-extensions 2026.52.0, if you run RoyalSkyblock.
+- Prices in open product and buy menus now update every 2 seconds. Set `gui.refresh-seconds: 0` to turn that off.
+- **If `storage.type` says MARIADB, read this.** The previous version treated that as SQLite. This version really connects to your MariaDB server. Set it to SQLITE to keep your current prices and trade history. Any other unknown type stops the plugin.
+- A `config.yml` with a YAML error now stops the plugin at startup. The console names the line.
+- Listings for plain items accept only plain items. A stack with extra data, such as a bucket with a caught fish or axolotl in it, can't be sold.
+- Existing menu files are not changed. For the price graph, add a lore line with `%rbazaar_sparkline_24h%` to `gui/bazaar_product.yml`. For the Your Trades button, copy the slot with `rbazaar_open_history` from the new `gui/bazaar_category.yml`.
+- All other new options are off until you turn them on. New settings are not written into an existing `config.yml`. Copy the ones you want from the default file in the jar.
+
+### Features
+- Sell straight out of RoyalSacks (RoyalSacks 2026.52.0).
+- `/bz history` shows your own trades, `/bz admin history` anyone's, and the product page has a 24-hour price graph.
+- `linked_to` gives items that craft into each other one shared price.
+- Optional sell tax (`trading.sell-tax-percent`), which RoyalMayors perks can lower.
+- `/bz admin flow` shows how many coins the Bazaar created and removed.
+- Hold Sell All back: a confirm screen, skipping the hotbar, or leaving single items out.
+- libreforge triggers `bazaar_buy` and `bazaar_sell`, plus events for other plugins.
+- RoyalSkyblock can keep gamemodes such as Ironman out of every trade, not only out of the command.
+
+### Fixes
+- Trades are saved with the RoyalSkyblock profile right away, so items and coins agree after a crash.
+- A category file with an error is left out instead of trading at default prices.
+- Menus show exact totals, and Sell All sells only what its screen listed.
+- A trade that finishes late no longer closes another window the player opened.
+- Shutdown waits for trades that are still being stored.
+
 ## 2026.52.1 - 2026-12-23
 
 ### Fixes
