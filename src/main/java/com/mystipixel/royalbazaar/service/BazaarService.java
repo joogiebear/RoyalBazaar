@@ -22,14 +22,20 @@ import com.mystipixel.royalcommon.storage.DbExecutor;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.LongConsumer;
@@ -65,6 +71,10 @@ public final class BazaarService {
     // one trade (or sell-all run) per player at a time, so a double click can't spend the same quote twice
     private final BusyGuard<UUID> busy = new BusyGuard<>();
     private volatile boolean closed;
+    // removals other plugins' storages haven't answered yet; main thread, also the lock for stopped
+    private final Set<StorageTake> storageTakes = new HashSet<>();
+    private boolean stopped;
+    private long storageTimeoutMillis = 30_000;
 
     public BazaarService(MarketManager market, BazaarDatabase database, DbExecutor db, PriceRefresher prices,
                          VaultHook vault, EcoHook eco, EconGuardHook guard, PluginConfig config,
@@ -104,6 +114,11 @@ public final class BazaarService {
     /** What every trade asks before it starts, after the bazaar-closing check. Set once in onEnable. */
     public void gate(TradeGate gate) {
         this.gate = gate == null ? TradeGate.OPEN : gate;
+    }
+
+    // for tests
+    void storageTimeout(Duration timeout) {
+        storageTimeoutMillis = timeout.toMillis();
     }
 
     /** Refuses new trades; trades already started still finish. For onDisable. */
@@ -537,7 +552,8 @@ public final class BazaarService {
      * Sells up to {@code amount} of {@code itemId} from storage other than the player's inventory (another
      * plugin's, such as RoyalSacks). Every check of a normal sale runs first; then {@code take} is called once
      * with how many to remove, at most {@code amount}. It must remove exactly that many and complete true once
-     * the removal is stored, or remove nothing and complete false. If the trade or the payment then fails,
+     * the removal is stored, or remove nothing and complete false. A removal not answered within 30 seconds
+     * refuses the sale, and is given back should it still happen. If the trade or the payment then fails,
      * {@code giveBack} is called once on the main thread with the same number, possibly after the player left.
      * Completes on the main thread.
      */
@@ -559,14 +575,15 @@ public final class BazaarService {
         if (refused != null) {
             return CompletableFuture.completedFuture(new SellAllResult(0, 0, 0, 0, 0, refused));
         }
-        Map<String, Long> order = new java.util.LinkedHashMap<>(amounts);
+        Map<String, Long> order = new LinkedHashMap<>(amounts);
         CompletableFuture<SellAllResult> run = CompletableFuture.completedFuture(new SellAllResult(0, 0, 0, 0));
         for (Map.Entry<String, Long> entry : order.entrySet()) {
             String id = entry.getKey();
             long amount = entry.getValue() == null ? 0 : entry.getValue();
             run = run.thenCompose(sofar -> {
-                // the storage belongs to the player: stop when they left, as the inventory sell-all does
-                if (live(player) == null) {
+                // the storage belongs to the player: stop when they left, as the inventory sell-all does.
+                // Also stop at shutdown rather than start another removal
+                if (closed || live(player) == null) {
                     return CompletableFuture.completedFuture(sofar);
                 }
                 MarketItem item = market.get(id);
@@ -621,24 +638,18 @@ public final class BazaarService {
             return failed(TradeResult.Status.REJECTED_BY_GUARD, TradeSide.SELL, itemId,
                     messages.get("trade.reasons.blocked", "Trade blocked."));
         }
-        CompletableFuture<Boolean> taking;
-        try {
-            taking = take.apply(fill);
-        } catch (RuntimeException e) {
-            taking = CompletableFuture.failedFuture(e);
-        }
-        if (taking == null) {
-            taking = CompletableFuture.completedFuture(false);
-        }
         UUID seller = player.getUniqueId();
-        return taking.handleAsync((taken, failure) -> {
+        StorageTake storage = new StorageTake(player.getName() + " (" + seller + ")", itemId, fill, giveBack);
+        storageTakes.add(storage);
+        storage.start(take);
+        return storage.answer.handleAsync((taken, failure) -> {
+                    storageTakes.remove(storage);
                     if (failure != null) {
-                        // the storage didn't say whether it removed anything: don't pay, and leave it to the log
-                        logger.log(Level.SEVERE, "Taking " + fill + " " + itemId + " from storage for "
-                                + player.getName() + " (" + seller + ") failed; nothing was sold. Check their storage.",
-                                failure);
+                        logger.log(Level.SEVERE, "Taking " + storage + " out of storage for a bazaar sale did not answer"
+                                + " properly; nothing was sold. If the items turn out to be taken later they are given"
+                                + " back; otherwise check that player's storage.", failure);
                     }
-                    return failure == null && Boolean.TRUE.equals(taken);
+                    return failure == null && taken;
                 }, db.mainThread())
                 .thenCompose(taken -> {
                     if (!taken) {
@@ -680,11 +691,104 @@ public final class BazaarService {
     }
 
     private void returnToStorage(Player player, String itemId, long qty, LongConsumer giveBack) {
+        returnToStorage(player.getName() + " (" + player.getUniqueId() + ")", itemId, qty, giveBack);
+    }
+
+    private void returnToStorage(String owner, String itemId, long qty, LongConsumer giveBack) {
         try {
             giveBack.accept(qty);
-        } catch (RuntimeException e) {
-            logger.log(Level.SEVERE, "Could not return " + qty + " " + itemId + " to " + player.getName() + " ("
-                    + player.getUniqueId() + ")'s storage after a bazaar sale was refused. Give them back by hand.", e);
+        } catch (RuntimeException | LinkageError e) {
+            logger.log(Level.SEVERE, "Could not return " + qty + " " + itemId + " to the storage of " + owner
+                    + " after a bazaar sale was refused. Give them back by hand.", e);
+        }
+    }
+
+    /**
+     * For onDisable, after {@link #close} and before the last database work runs: waits for storages asked to
+     * remove items, so those sales still go through or are given back. A storage that hasn't answered by then
+     * sells nothing. {@code drain} runs what is queued for the main thread.
+     */
+    public void finishStorageTakes(Runnable drain, Duration timeout) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        drain.run();
+        while (!storageTakes.isEmpty() && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            drain.run();
+        }
+        for (StorageTake late : List.copyOf(storageTakes)) {
+            late.answer.completeExceptionally(new TimeoutException("RoyalBazaar is shutting down"));
+        }
+    }
+
+    /** For onDisable, once nothing runs the main-thread queue any more. */
+    public void stopped() {
+        synchronized (storageTakes) {
+            stopped = true;
+        }
+    }
+
+    /**
+     * One removal another plugin's storage was asked for. {@code answer} is what the sale goes by: the storage's
+     * own answer, or a failure when none came in time. Items removed after that are given back, so a slow
+     * storage neither loses them nor holds the player's trade slot.
+     */
+    private final class StorageTake {
+        private final CompletableFuture<Boolean> answer = new CompletableFuture<>();
+        private final String owner;
+        private final String itemId;
+        private final long qty;
+        private final LongConsumer giveBack;
+
+        StorageTake(String owner, String itemId, long qty, LongConsumer giveBack) {
+            this.owner = owner;
+            this.itemId = itemId;
+            this.qty = qty;
+            this.giveBack = giveBack;
+        }
+
+        void start(LongFunction<CompletableFuture<Boolean>> take) {
+            CompletableFuture<Boolean> removal;
+            try {
+                removal = take.apply(qty);
+            } catch (RuntimeException | LinkageError e) {
+                answer.completeExceptionally(e);
+                return;
+            }
+            if (removal == null) {
+                answer.complete(false);
+                return;
+            }
+            removal.whenComplete((removed, failure) -> {
+                if (failure != null) {
+                    answer.completeExceptionally(failure);
+                } else if (!answer.complete(Boolean.TRUE.equals(removed)) && Boolean.TRUE.equals(removed)) {
+                    late();
+                }
+            });
+            answer.orTimeout(storageTimeoutMillis, TimeUnit.MILLISECONDS);
+        }
+
+        // any thread: the sale was already given up
+        private void late() {
+            logger.warning("Storage took " + this + " only after the bazaar sale was given up; giving them back.");
+            synchronized (storageTakes) {
+                if (!stopped) {
+                    db.mainThread().execute(() -> returnToStorage(owner, itemId, qty, giveBack));
+                    return;
+                }
+            }
+            // the plugin is disabled, so nothing can hand this to the main thread any more
+            returnToStorage(owner, itemId, qty, giveBack);
+        }
+
+        @Override
+        public String toString() {
+            return qty + " " + itemId + " of " + owner;
         }
     }
 

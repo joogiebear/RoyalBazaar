@@ -417,6 +417,106 @@ class BazaarServiceTest {
     }
 
     @Test
+    void storageAnsweringLaterFromItsOwnThreadStillSellsOnTheMainThread() {
+        when(vault.deposit(eq(player), anyDouble())).thenAnswer(i -> {
+            assertEquals("main", Thread.currentThread().getName());
+            return true;
+        });
+        String before = Thread.currentThread().getName();
+        Thread.currentThread().setName("main");
+        try {
+            TradeResult result = await(service.sellFrom(player, item.id(), 50, n -> CompletableFuture.supplyAsync(
+                    () -> true, CompletableFuture.delayedExecutor(30, java.util.concurrent.TimeUnit.MILLISECONDS)),
+                    returned::add));
+            assertTrue(result.ok());
+        } finally {
+            Thread.currentThread().setName(before);
+        }
+    }
+
+    @Test
+    void storageThatFailsLaterSellsNothing() throws SQLException {
+        TradeResult result = await(service.sellFrom(player, item.id(), 50,
+                n -> CompletableFuture.failedFuture(new IllegalStateException("rolled back")), returned::add));
+        assertEquals(TradeResult.Status.INSUFFICIENT_ITEMS, result.status());
+        assertTrue(returned.isEmpty());
+        assertNoSaleRecorded();
+    }
+
+    @Test
+    void storageThatNeverAnswersFreesThePlayerAndALateRemovalIsGivenBack() throws SQLException {
+        service.storageTimeout(Duration.ofMillis(50));
+        CompletableFuture<Boolean> removal = new CompletableFuture<>();
+        assertFalse(await(service.sellFrom(player, item.id(), 50, n -> removal, returned::add)).ok());
+        assertTrue(returned.isEmpty(), "nothing was removed yet");
+        assertNoSaleRecorded();
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        assertTrue(await(service.sell(player, item.id(), 1)).ok(), "the player can trade again");
+
+        removal.complete(true);
+        main.drain();
+        assertEquals(List.of(50L), returned);
+    }
+
+    @Test
+    void aSecondSaleWhileTheStorageIsBusyNeverAsksIt() {
+        CompletableFuture<Boolean> removal = new CompletableFuture<>();
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        var first = service.sellFrom(player, item.id(), 50, n -> removal, returned::add);
+        assertEquals(TradeResult.Status.BUSY,
+                await(service.sellFrom(player, item.id(), 50, storage(true), returned::add)).status());
+        assertTrue(taken.isEmpty());
+        removal.complete(true);
+        assertTrue(await(first).ok());
+    }
+
+    @Test
+    void refusedTradeAfterTheRemovalGivesTheItemsBackOnce() throws SQLException {
+        database.setFrozen(item.id(), true);   // frozen on another server, not known here yet
+        TradeResult result = await(service.sellFrom(player, item.id(), 50, storage(true), returned::add));
+        assertFalse(result.ok());
+        assertEquals(List.of(50L), returned);
+        verify(vault, never()).deposit(any(), anyDouble());
+        assertEquals(0, loggedTrades());
+    }
+
+    @Test
+    void aGiveBackThatThrowsDoesNotHoldThePlayer() {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(false, true);
+        assertFalse(await(service.sellFrom(player, item.id(), 50, storage(true),
+                n -> { throw new IllegalStateException("sacks gone"); })).ok());
+        assertTrue(await(service.sellFrom(player, item.id(), 5, storage(true), returned::add)).ok());
+    }
+
+    @Test
+    void shutdownWaitsForARemovalAndPaysForIt() throws SQLException {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        var sale = service.sellFrom(player, item.id(), 50, n -> CompletableFuture.supplyAsync(() -> true,
+                CompletableFuture.delayedExecutor(50, java.util.concurrent.TimeUnit.MILLISECONDS)), returned::add);
+        service.close();
+        service.finishStorageTakes(main::drain, Duration.ofSeconds(5));
+        main.finish(db, Duration.ofSeconds(5));
+        service.stopped();
+        assertTrue(sale.join().ok());
+        assertEquals(1, loggedTrades());
+        assertTrue(returned.isEmpty());
+    }
+
+    @Test
+    void aRemovalFinishedAfterShutdownIsGivenBack() throws SQLException {
+        CompletableFuture<Boolean> removal = new CompletableFuture<>();
+        var sale = service.sellFrom(player, item.id(), 50, n -> removal, returned::add);
+        service.close();
+        service.finishStorageTakes(main::drain, Duration.ofMillis(30));
+        main.finish(db, Duration.ofSeconds(5));
+        service.stopped();
+        assertFalse(sale.join().ok());
+        removal.complete(true);
+        assertEquals(List.of(50L), returned);
+        assertNoSaleRecorded();
+    }
+
+    @Test
     void cancelledPreTradeNeverTouchesTheStorage() {
         service.gate((p, side, id) -> false);
         TradeResult result = await(service.sellFrom(player, item.id(), 50, storage(true), returned::add));

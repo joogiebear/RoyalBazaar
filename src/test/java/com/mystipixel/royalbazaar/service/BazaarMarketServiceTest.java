@@ -166,4 +166,35 @@ class BazaarMarketServiceTest {
         verify(menu).openAdmin(player);
         verify(messages, times(1)).send(eq(player), eq("admin-usage"), anyString());
     }
+
+    @Test
+    void sellingFromStorageNeedsTheUsePermission() {
+        Player player = mock(Player.class);
+        when(messages.get(anyString(), anyString())).thenAnswer(i -> i.getArgument(1));
+        var one = admin.sellFrom(player, "minecraft:diamond", 5, n -> null, n -> { }).join();
+        assertFalse(one.ok());
+        assertEquals("You may not trade at the bazaar.", one.message());
+        var run = admin.sellAllFrom(player, Map.of("minecraft:diamond", 5L), (id, n) -> null, (id, n) -> { }).join();
+        assertEquals("You may not trade at the bazaar.", run.message());
+        verifyNoInteractions(service);
+
+        var buy = new com.mystipixel.royalbazaar.api.BazaarApi(service, messages)
+                .buy(player, "minecraft:diamond", 5, 100, 1).join();
+        assertFalse(buy.ok());
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void aStorageRunPassesOnTheSkippedIds() {
+        Player player = mock(Player.class);
+        when(player.hasPermission(BazaarMarketService.USE)).thenReturn(true);
+        when(service.sellAllFrom(any(), any(), any(), any())).thenReturn(CompletableFuture.completedFuture(
+                new BazaarService.SellAllResult(1, 30, 12.5, 1, 1, null, java.util.List.of("a", "b"))));
+        var run = admin.sellAllFrom(player, Map.of("a", 5L), (id, n) -> null, (id, n) -> { }).join();
+        assertEquals(1, run.items());
+        assertEquals(30, run.amount());
+        assertEquals(2, run.skipped());
+        assertEquals(java.util.List.of("a", "b"), run.skippedIds());
+        assertNull(run.message());
+    }
 }
