@@ -342,6 +342,18 @@ class MarketManagerTest {
     }
 
     @Test
+    void sellAllCanBeTurnedOffForACategoryAndBackOnForAnItem(@TempDir Path tmp) throws Exception {
+        String yaml = """
+                defaults:
+                  sell_all: false
+                """ + FARMING.replace("base_price: 5", "base_price: 5\n    sell_all: true");
+        MarketManager market = new MarketManager(LOG);
+        market.load(List.of(category("farming", yaml, true)), 0.2, noShop(tmp));
+        assertFalse(market.get("minecraft:wheat").inSellAll());
+        assertTrue(market.get("minecraft:carrot").inSellAll());
+    }
+
+    @Test
     void categoryDefaultTradeModeAppliesUnlessTheItemOverridesIt(@TempDir Path tmp) throws Exception {
         String yaml = """
                 defaults:

@@ -3,6 +3,7 @@ package com.mystipixel.royalbazaar;
 import com.mystipixel.royalbazaar.api.BazaarMarket;
 import com.mystipixel.royalbazaar.api.BazaarApi;
 import com.mystipixel.royalbazaar.api.BazaarPreTradeEvent;
+import com.mystipixel.royalbazaar.api.BazaarTradeEvent;
 import com.mystipixel.royalbazaar.command.BazaarCommand;
 import com.mystipixel.royalbazaar.config.PluginConfig;
 import com.mystipixel.royalbazaar.data.BazaarDatabase;
@@ -15,6 +16,7 @@ import com.mystipixel.royalbazaar.gui.menu.MenuManager;
 import com.mystipixel.royalbazaar.gui.menu.MenuTemplate;
 import com.mystipixel.royalbazaar.hooks.BazaarPlaceholderExpansion;
 import com.mystipixel.royalbazaar.hooks.EconGuardHook;
+import com.mystipixel.royalbazaar.hooks.LibreforgeTriggers;
 import com.mystipixel.royalbazaar.hooks.EcoHook;
 import com.mystipixel.royalbazaar.hooks.EcoShopHook;
 import com.mystipixel.royalbazaar.hooks.SkyblockGate;
@@ -68,6 +70,7 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
     private VaultHook vault;
     private EcoHook eco;
     private EcoShopHook ecoShop;
+    private LibreforgeTriggers triggers;
     private EconGuardHook guard;
     private MarketManager market;
     private BazaarDatabase database;
@@ -121,6 +124,11 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         }
 
         this.ecoShop = new EcoShopHook(getDataFolder().getParentFile(), getLogger());
+        // before the economy wait: eco plugins read configs that use the triggers soon after startup
+        this.triggers = new LibreforgeTriggers(getLogger());
+        getServer().getPluginManager().registerEvents(triggers, this);
+        triggers.registerIfEnabled(getServer().getPluginManager().getPlugin(LibreforgeTriggers.LIBREFORGE));
+
         this.market = new MarketManager(getLogger());
         market.load(config.loadCategories(), config.emaAlpha(), ecoShop);
 
@@ -169,6 +177,11 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
             BazaarPreTradeEvent event = new BazaarPreTradeEvent(player, side == TradeSide.BUY, itemId);
             getServer().getPluginManager().callEvent(event);
             return !event.isCancelled();
+        });
+        service.onTrade((player, side, itemId, amount, total) -> {
+            getServer().getPluginManager().callEvent(
+                    new BazaarTradeEvent(player, side == TradeSide.BUY, itemId, amount, total));
+            triggers.fire(player, side, itemId, eco.resolve(itemId, 1), amount, total);
         });
         SkyblockGate skyblockGate = new SkyblockGate(getLogger());
         getServer().getPluginManager().registerEvents(skyblockGate, this);

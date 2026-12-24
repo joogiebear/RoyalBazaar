@@ -18,6 +18,7 @@ defaults:
   floor_pct: 0.4        # price never below 40% of base
   ceiling_pct: 3.0      # price never above 300% of base
   trade_mode: both      # both, buy_only (players can only buy) or sell_only (only sell); items can override it
+  # sell_all: false     # leave these items out of Sell All; items can override it
 
 groups:
   wheat_seeds:

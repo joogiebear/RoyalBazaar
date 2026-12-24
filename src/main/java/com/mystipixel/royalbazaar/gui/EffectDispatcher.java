@@ -15,6 +15,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 /** Runs the effect list bound to a clicked slot. Unknown effect ids are ignored so a typo can't break a menu. */
 public final class EffectDispatcher {
@@ -72,6 +73,7 @@ public final class EffectDispatcher {
             case "rbazaar_buy_prompt" -> prompt.begin(player, e.argString("item", null), true);
             case "rbazaar_sell_prompt" -> prompt.begin(player, e.argString("item", null), false);
             case "rbazaar_sell_all" -> sellAll(player, e.argString("scope", "category"));
+            case "rbazaar_sell_all_confirm" -> confirmSellAll(player);
             case "rbazaar_open_trends" -> gui.openTrends(player);
             case "rbazaar_search" -> beginSearch(player);
             case "rbazaar_back" -> goBack(player);
@@ -171,9 +173,33 @@ public final class EffectDispatcher {
             items = market.all();
             what = messages.get("sell-all.scope-inventory", "your inventory");
         }
+        if (service.config().sellAllConfirm()) {
+            List<String> ids = items.stream().map(MarketItem::id).toList();
+            if (!gui.openSellAll(player, what, ids, categoryId, groupId, 1)) {
+                messages.send(player, "sell-all.nothing", "&eNothing in {scope} could be sold here.",
+                        Map.of("scope", what));
+            }
+            return;
+        }
         service.sellAll(player, items).thenAccept(result -> {
             sendSellAllSummary(messages, player, what, result);
             gui.refresh(player);
+        });
+    }
+
+    // sells what the screen listed and nothing picked up since, then returns to the menu it was opened from
+    private void confirmSellAll(Player player) {
+        OpenView view = gui.viewOf(player);
+        if (view == null || view.sellAll() == null) {
+            return;
+        }
+        List<MarketItem> items = view.sellAll().shown().stream().map(market::get).filter(Objects::nonNull).toList();
+        service.sellAll(player, items).thenAccept(result -> {
+            sendSellAllSummary(messages, player, view.sellAll().name(), result);
+            OpenView now = gui.viewOf(player);
+            if (now != null && now.sellAll() != null) {
+                gui.openParent(player, now);
+            }
         });
     }
 
@@ -271,6 +297,10 @@ public final class EffectDispatcher {
                 return;
             }
         }
+        if (view.sellAll() != null) {
+            gui.openParent(player, view);
+            return;
+        }
         if (view.groupId() != null && view.categoryId() != null) {
             gui.openCategory(player, view.categoryId(), 1);
             return;
@@ -297,7 +327,9 @@ public final class EffectDispatcher {
     // stays inside a search result set rather than falling back to a category
     private void turnPage(Player player, int page) {
         OpenView view = gui.viewOf(player);
-        if (view != null && view.query() != null) {
+        if (view != null && view.sellAll() != null) {
+            gui.openSellAll(player, view.sellAll().name(), view.sellAll().ids(), view.categoryId(), view.groupId(), page);
+        } else if (view != null && view.query() != null) {
             gui.openSearch(player, view.query(), page);
         } else {
             gui.openCategory(player, current(player), page);

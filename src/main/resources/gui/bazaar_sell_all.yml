@@ -1,0 +1,83 @@
+# What Sell All is about to sell, shown when trading.sell-all.confirm is on in config.yml. The items fill the
+# mask's "0" slots and page themselves. Only the items listed here are sold; the amounts and prices keep up
+# with the player's inventory and the market until they click.
+#
+# Click ids: rbazaar_sell_all_confirm, rbazaar_back, close_inventory, play_sound
+# Placeholders for the title and slots: %rbazaar_sell_all_scope%, %rbazaar_sell_all_types%,
+# %rbazaar_sell_all_units%, %rbazaar_sell_all_total%
+
+title: "&fSell All &7» &f%rbazaar_sell_all_scope%"
+command: []
+rows: 6
+
+forwards-arrow:
+  item: arrow name:"&fNext Page"
+  enabled: true
+  row: 6
+  column: 8
+
+backwards-arrow:
+  item: arrow name:"&fPrevious Page"
+  enabled: true
+  row: 6
+  column: 2
+
+sounds:
+  open:
+    enabled: true
+    name: UI_BUTTON_CLICK
+    volume: 0.7
+    pitch: 1.2
+
+pages:
+  - page: 1
+    mask:
+      items:
+        - black_stained_glass_pane
+      pattern:
+        - "111111111"
+        - "100000001"
+        - "100000001"
+        - "100000001"
+        - "100000001"
+        - "111111111"
+
+content:
+  template:
+    item: "%rbazaar_item%"
+    name: "%rbazaar_item_display%"
+    lore:
+      - "&7Amount: &f%rbazaar_held_amount%"
+      - "&7You receive: &e$%rbazaar_sell_value_all%"
+
+slots:
+  - item: lime_dye name:"&aSell these items"
+    lore:
+      - "&7Items: &f%rbazaar_sell_all_units% &7of &f%rbazaar_sell_all_types% &7type(s)"
+      - "&7You receive about: &e$%rbazaar_sell_all_total%"
+      - ""
+      - "&eClick to sell"
+    row: 6
+    column: 5
+    left-click:
+      - id: rbazaar_sell_all_confirm
+      - id: play_sound
+        args:
+          sound: ui_button_click
+          pitch: 1
+          volume: 1
+
+  - item: arrow name:"&7« Back"
+    lore:
+      - "&7Sell nothing."
+    row: 6
+    column: 4
+    left-click:
+      - id: rbazaar_back
+
+  - item: barrier name:"&cClose"
+    lore: []
+    row: 6
+    column: 6
+    left-click:
+      - id: close_inventory

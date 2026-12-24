@@ -118,6 +118,14 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
             scope = market.all();
             what = plugin.messages().get("sell-all.scope-inventory", "your inventory");
         }
+        if (service.config().sellAllConfirm()) {
+            String category = args.length >= 2 ? args[1].toLowerCase() : null;
+            if (!gui.openSellAll(player, what, scope.stream().map(MarketItem::id).toList(), category, null, 1)) {
+                plugin.messages().send(player, "sell-all.nothing", "&eNothing in {scope} could be sold here.",
+                        Map.of("scope", what));
+            }
+            return;
+        }
         service.sellAll(player, scope).thenAccept(result ->
                 EffectDispatcher.sendSellAllSummary(plugin.messages(), player, what, result));
     }

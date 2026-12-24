@@ -218,6 +218,17 @@ sell-only item is a steady money source; a buy-only item is a money sink. With t
 only the routes players can actually take are bracketed: a buy-only item keeps the floor that stops
 "buy here, sell to EcoShop", a sell-only item keeps the ceiling that stops "buy from EcoShop, sell here".
 
+### Protecting items from Sell All
+
+Sell All and `/bazaar sellall` sell every plain item the player carries that the bazaar buys. Three
+settings hold it back; all are off by default:
+
+- `sell_all: false` on an item, or under `defaults:` for a whole category, leaves it out. Players can
+  still sell it from its own page.
+- `trading.sell-all.skip-hotbar` in `config.yml` never sells what is in the hotbar.
+- `trading.sell-all.confirm` first opens a screen (`gui/bazaar_sell_all.yml`) with the items, amounts and
+  total, and sells only those after a click.
+
 ### The spread is your inflation sink
 
 Buy price is `mid × (1 + spread/2)`, sell price is `mid × (1 − spread/2)`. Every round trip through
@@ -355,7 +366,7 @@ content:
 ```
 
 **Effect ids:** `rbazaar_open_product` `rbazaar_open_buy` `rbazaar_buy` `rbazaar_sell`
-`rbazaar_sell_all` `rbazaar_search` `rbazaar_buy_prompt` `rbazaar_sell_prompt`
+`rbazaar_sell_all` `rbazaar_sell_all_confirm` `rbazaar_search` `rbazaar_buy_prompt` `rbazaar_sell_prompt`
 `rbazaar_buy_amount_prompt` `rbazaar_back` `rbazaar_next_page` `rbazaar_prev_page` `open_menu`
 `close` / `close_inventory` `play_sound` `send_message`
 
@@ -459,6 +470,9 @@ engine:
   RoyalSkyblock's gamemode gate cancels it for profiles that block the Bazaar (Ironman), so an alias or
   another plugin's menu can't be used to get round it. Older RoyalSkyblock versions gate by command word;
   `command-aliases` labels now report `bazaar` as an alias, so those see `/shop` as `/bazaar` too.
+- **Quests, skills and other plugins** — with libreforge (any Auxilor plugin) there are two triggers,
+  `bazaar_buy` and `bazaar_sell`: `text` is the item id, `value` the amount, `alt_value` the coins and
+  `item` the item. Other plugins can listen to `BazaarTradeEvent`, or cancel `BazaarPreTradeEvent`.
 - **PlaceholderAPI** — `%royalbazaar_buy_<itemId>%`, `%royalbazaar_sell_<itemId>%`,
   `%royalbazaar_mid_<itemId>%` in the economy's own format, and `%royalbazaar_buyprice_<itemId>%`,
   `%royalbazaar_sellprice_<itemId>%`, `%royalbazaar_midprice_<itemId>%` as the plain number the menus show
@@ -511,4 +525,4 @@ into a menu file, so a category added after an upgrade appears on its own.
 
 ### Known rough edges
 
-- **"Sell All" has no confirmation.** One click dumps your entire stack at market. Worth gating.
+- **"Sell All" has no confirmation by default.** Turn on `trading.sell-all.confirm`.

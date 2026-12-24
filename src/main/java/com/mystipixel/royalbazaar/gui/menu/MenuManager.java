@@ -27,6 +27,7 @@ public final class MenuManager {
         byId.put("bazaar_group", load("bazaar_group.yml", "&f%rbazaar_category% &7» &f%rbazaar_group_name%", 6));
         byId.put("bazaar_product", load("bazaar_product.yml", "&f%rbazaar_category% &7» &f%rbazaar_item_display%", 6));
         byId.put("bazaar_buy", load("bazaar_buy.yml", "&f%rbazaar_item_display% &7» &fInstant Buy", 3));
+        byId.put("bazaar_sell_all", load("bazaar_sell_all.yml", "&fSell All &7» &f%rbazaar_sell_all_scope%", 6));
         byId.put("bazaar_trends", load("bazaar_trends.yml", "&8Bazaar &7» &fMarket Trends", 6));
     }
 

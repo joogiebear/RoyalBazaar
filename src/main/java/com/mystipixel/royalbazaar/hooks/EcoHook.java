@@ -11,6 +11,8 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.MusicInstrumentMeta;
 import org.bukkit.persistence.PersistentDataContainer;
 
+import java.util.List;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -163,9 +165,16 @@ public final class EcoHook {
     }
 
     public int countHeld(Player player, String id) {
+        return countHeld(player, id, 0);
+    }
+
+    /** Counts from storage slot {@code from} on; 9 leaves the hotbar out. */
+    public int countHeld(Player player, String id, int from) {
+        ItemStack[] slots = player.getInventory().getStorageContents();
+        List<ItemStack> storage = Arrays.asList(slots).subList(Math.min(from, slots.length), slots.length);
         if (id.contains("[")) {
             int total = 0;
-            for (ItemStack stack : player.getInventory().getStorageContents()) {
+            for (ItemStack stack : storage) {
                 if (matches(id, stack)) {
                     total += stack.getAmount();
                 }
@@ -178,7 +187,7 @@ public final class EcoHook {
             return 0;
         }
         int total = 0;
-        for (ItemStack stack : player.getInventory().getStorageContents()) {
+        for (ItemStack stack : storage) {
             if (stack == null || stack.getType().isAir()) {
                 continue;
             }

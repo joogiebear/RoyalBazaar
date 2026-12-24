@@ -27,6 +27,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.UUID;
@@ -678,6 +679,71 @@ class BazaarServiceTest {
         assertEquals(14, sellable.volume().sold24h());
         verify(eco, never()).countHeld(player, buyOnly.id());
         assertEquals(10, buyOnly.mid());
+    }
+
+    private void hotbar(int slots) {
+        when(eco.countHeld(eq(player), eq(item.id()), anyInt())).thenAnswer(i -> {
+            int count = 0;
+            ItemStack[] all = storage.get();
+            for (int slot = i.getArgument(2); slot < all.length; slot++) {
+                if (eco.matches(item.id(), all[slot])) count += all[slot].getAmount();
+            }
+            return count;
+        });
+        ItemStack[] all = new ItemStack[36];
+        all[0] = stack(slots, customMetadata);
+        all[20] = stack(7, customMetadata);
+        storage.set(all);
+    }
+
+    @Test
+    void sellAllCanLeaveTheHotbarAloneWhileASingleSaleDoesNot() {
+        when(config.sellAllSkipsHotbar()).thenReturn(true);
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        hotbar(30);
+        assertEquals(7, service.sellAllPlan(player, List.of(item)).getFirst().amount());
+        assertEquals(7, await(service.sellAll(player, List.of(item))).units());
+        assertEquals(30, storage.get()[0].getAmount());
+        assertNull(storage.get()[20]);
+        assertTrue(service.sellAllPlan(player, List.of(item)).isEmpty());
+        assertEquals(30, await(service.sell(player, item.id(), Long.MAX_VALUE)).filled());
+    }
+
+    @Test
+    void sellAllLeavesOutItemsMarkedInTheirCategory() {
+        item.setInSellAll(false);
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        assertTrue(service.sellAllPlan(player, List.of(item)).isEmpty());
+        assertTrue(await(service.sellAll(player, List.of(item))).soldNothing());
+        assertEquals(14, heldCustom());
+        assertTrue(await(service.sell(player, item.id(), 14)).ok(), "selling it on its own still works");
+    }
+
+    @Test
+    void theSellAllPlanPricesWhatWouldBePaid() {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        var line = service.sellAllPlan(player, List.of(item)).getFirst();
+        assertEquals(14, line.amount());
+        assertEquals(line.value(), await(service.sellAll(player, List.of(item))).proceeds(), 1e-9);
+    }
+
+    @Test
+    void aFinishedTradeIsAnnouncedOnceAndAListenerCannotBreakIt() {
+        List<String> heard = new ArrayList<>();
+        service.onTrade((who, side, id, amount, total) -> {
+            heard.add(side + " " + id + " " + amount);
+            throw new IllegalStateException("listener");
+        });
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        assertTrue(await(service.sell(player, item.id(), 14)).ok());
+        assertEquals(List.of("SELL " + item.id() + " 14"), heard);
+    }
+
+    @Test
+    void aRefusedTradeIsNotAnnounced() {
+        service.onTrade((who, side, id, amount, total) -> fail("announced"));
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(false);
+        assertFalse(await(service.sell(player, item.id(), 14)).ok());
     }
 
     @Test
