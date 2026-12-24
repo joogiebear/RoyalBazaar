@@ -40,6 +40,9 @@ public final class MarketItem {
     // grid position from config, or -1 to flow into the next free slot
     private int pinnedSlot = -1;
 
+    // from config: gear and food can be left out of "sell all"
+    private boolean inSellAll = true;
+
     // Not final: a reload hands the live window to the item's replacement (see carryOver).
     private VolumeWindow volume = new VolumeWindow();
 
@@ -108,6 +111,11 @@ public final class MarketItem {
         this.weekHigh = old.weekHigh;
         this.volume = old.volume;
     }
+
+    /** Whether "sell all" sells this item ({@code sell_all} in its category file). */
+    public boolean inSellAll() { return inSellAll; }
+
+    public void setInSellAll(boolean inSellAll) { this.inSellAll = inSellAll; }
 
     public int pinnedSlot() { return pinnedSlot; }
 

@@ -151,6 +151,16 @@ public final class PluginConfig {
         return config.yaml().getLong("trading.max-order", 2304L);
     }
 
+    /** Whether "sell all" shows what it is about to sell and waits for a click. */
+    public boolean sellAllConfirm() {
+        return config.yaml().getBoolean("trading.sell-all.confirm", false);
+    }
+
+    /** Whether "sell all" leaves the hotbar alone. */
+    public boolean sellAllSkipsHotbar() {
+        return config.yaml().getBoolean("trading.sell-all.skip-hotbar", false);
+    }
+
     /** Data namespaces ignored when deciding whether a sold stack is the plain vanilla item. */
     public Set<String> ignoredDataNamespaces() {
         Set<String> namespaces = new HashSet<>();

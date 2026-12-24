@@ -39,6 +39,16 @@ public final class OpenView {
 
     public void setQuery(String query) { this.query = query; }
 
+    /** What a sell-all screen covers. {@code shown} are the items it listed, the only ones a click sells. */
+    public record SellAllScope(String name, List<String> ids, List<String> shown) {
+    }
+
+    private SellAllScope sellAll;
+
+    public SellAllScope sellAll() { return sellAll; }
+
+    public void setSellAll(SellAllScope sellAll) { this.sellAll = sellAll; }
+
     public String menuId() { return menuId; }
     public String categoryId() { return categoryId; }
     public String groupId() { return groupId; }

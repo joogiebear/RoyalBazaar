@@ -25,11 +25,11 @@ public final class CategoryConfig {
 
     // tradeMode stays the raw config text so a bad value is reported against each item it would apply to
     public record Defaults(double spread, double elasticity, double reversionRate,
-                           double floorPct, double ceilingPct, String tradeMode) {
+                           double floorPct, double ceilingPct, String tradeMode, boolean sellAll) {
 
         static Defaults from(ConfigurationSection sec) {
             if (sec == null) {
-                return new Defaults(0.05, 50_000, 0.02, 0.4, 3.0, "both");
+                return new Defaults(0.05, 50_000, 0.02, 0.4, 3.0, "both", true);
             }
             return new Defaults(
                     sec.getDouble("spread", 0.05),
@@ -37,7 +37,8 @@ public final class CategoryConfig {
                     sec.getDouble("reversion_rate", 0.02),
                     sec.getDouble("floor_pct", 0.4),
                     sec.getDouble("ceiling_pct", 3.0),
-                    sec.getString("trade_mode", "both"));
+                    sec.getString("trade_mode", "both"),
+                    sec.getBoolean("sell_all", true));
         }
     }
 
@@ -225,6 +226,7 @@ public final class CategoryConfig {
                     ceiling,
                     tradeMode);
             item.setPinnedSlot(slotOf(is));
+            item.setInSellAll(is.getBoolean("sell_all", defaults.sellAll()));
             out.add(item);
         }
         return out;

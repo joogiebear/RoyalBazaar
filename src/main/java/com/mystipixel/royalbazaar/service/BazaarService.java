@@ -66,6 +66,7 @@ public final class BazaarService {
     private final Logger logger;
     // RoyalMayors' bazaar_spread multiplier for a player, 1.0 without it; read on the main thread only
     private final ToDoubleFunction<UUID> spreadModifier;
+    private TradeListener tradeListener = TradeListener.NONE;
     private volatile TradeGate gate = TradeGate.OPEN;
     private final SkyblockSave saver;
     // one trade (or sell-all run) per player at a time, so a double click can't spend the same quote twice
@@ -114,6 +115,11 @@ public final class BazaarService {
     /** What every trade asks before it starts, after the bazaar-closing check. Set once in onEnable. */
     public void gate(TradeGate gate) {
         this.gate = gate == null ? TradeGate.OPEN : gate;
+    }
+
+    /** Told about every trade that went through. Set once in onEnable. */
+    public void onTrade(TradeListener listener) {
+        this.tradeListener = listener == null ? TradeListener.NONE : listener;
     }
 
     // for tests
@@ -248,7 +254,7 @@ public final class BazaarService {
 
     /** Completes on the main thread. */
     public CompletableFuture<TradeResult> sell(Player player, String itemId, long amount) {
-        return guarded(player, TradeSide.SELL, itemId, () -> startSell(player, itemId, amount));
+        return guarded(player, TradeSide.SELL, itemId, () -> startSell(player, itemId, amount, 0));
     }
 
     private CompletableFuture<TradeResult> guarded(Player player, TradeSide side, String itemId,
@@ -507,10 +513,45 @@ public final class BazaarService {
         }
     }
 
+    /** One item type a sell-all would sell: how many, and what they pay on their own right now. */
+    public record SellAllLine(MarketItem item, int amount, double value) {
+    }
+
+    /** What {@link #sellAll} would sell now, in the order of {@code scope}. Prices can still move before it runs. */
+    public List<SellAllLine> sellAllPlan(Player player, Collection<MarketItem> scope) {
+        List<SellAllLine> plan = new ArrayList<>();
+        for (MarketItem item : scope) {
+            if (!inSellAll(item) || item.frozen()) {
+                continue;
+            }
+            int held = held(player, item.id(), sellAllFrom());
+            double value = held <= 0 ? 0
+                    : vault.payout(PricingEngine.sellProceeds(curveFor(item, player), item.mid(), held));
+            if (value > 0) {
+                plan.add(new SellAllLine(item, held, value));
+            }
+        }
+        return plan;
+    }
+
+    private static boolean inSellAll(MarketItem item) {
+        return item.inSellAll() && item.tradeMode().allows(TradeSide.SELL);
+    }
+
+    // the first inventory slot a sell-all touches; the hotbar is 0 to 8
+    private int sellAllFrom() {
+        return config.sellAllSkipsHotbar() ? 9 : 0;
+    }
+
+    private int held(Player player, String itemId, int firstSlot) {
+        return firstSlot == 0 ? eco.countHeld(player, itemId) : eco.countHeld(player, itemId, firstSlot);
+    }
+
     /**
      * Sell everything in the inventory that {@code scope} covers, one item after another. Blocked or
-     * frozen items are counted and skipped rather than aborting the run; buy-only items are skipped
-     * without counting. Completes on the main thread.
+     * frozen items are counted and skipped rather than aborting the run; buy-only items, those with
+     * {@code sell_all: false} and, if configured, the hotbar are skipped without counting. Completes on the
+     * main thread.
      */
     public CompletableFuture<SellAllResult> sellAll(Player player, Collection<MarketItem> scope) {
         TradeResult refused = refuseStart(player, TradeSide.SELL, null);
@@ -522,6 +563,7 @@ public final class BazaarService {
             ids.add(listed.id());
         }
         UUID owner = player.getUniqueId();
+        int firstSlot = sellAllFrom();
         CompletableFuture<SellAllResult> run = CompletableFuture.completedFuture(new SellAllResult(0, 0, 0, 0));
         for (String id : ids) {
             run = run.thenCompose(sofar -> {
@@ -533,10 +575,10 @@ public final class BazaarService {
                 if (current == null) {
                     return CompletableFuture.completedFuture(sofar);
                 }
-                if (item == null || !item.tradeMode().allows(TradeSide.SELL) || eco.countHeld(current, id) <= 0) {
+                if (item == null || !inSellAll(item) || held(current, id, firstSlot) <= 0) {
                     return CompletableFuture.completedFuture(sofar);
                 }
-                return startSell(current, id, Long.MAX_VALUE).thenApply(sofar::plus);
+                return startSell(current, id, Long.MAX_VALUE, firstSlot).thenApply(sofar::plus);
             });
         }
         return run.handle((result, failure) -> {
@@ -805,7 +847,7 @@ public final class BazaarService {
                 messages.get("trade.reasons.worth-nothing", "That is worth less than one coin. Sell more at once."));
     }
 
-    private CompletableFuture<TradeResult> startSell(Player player, String itemId, long amount) {
+    private CompletableFuture<TradeResult> startSell(Player player, String itemId, long amount, int firstSlot) {
         MarketItem item = market.get(itemId);
         if (item == null) {
             return failed(TradeResult.Status.UNKNOWN_ITEM, TradeSide.SELL, itemId,
@@ -823,7 +865,7 @@ public final class BazaarService {
             return failed(TradeResult.Status.ERROR, TradeSide.SELL, itemId,
                     messages.get("trade.reasons.invalid-amount", "Invalid amount."));
         }
-        int held = eco.countHeld(player, itemId);
+        int held = held(player, itemId, firstSlot);
         if (held <= 0) {
             return failed(TradeResult.Status.INSUFFICIENT_ITEMS, TradeSide.SELL, itemId,
                     messages.get("trade.reasons.none-to-sell", "You have none to sell."));
@@ -845,7 +887,7 @@ public final class BazaarService {
         // plan on cloned stacks and hand back what was taken on refusal; never rebuild stacks from the id,
         // a custom stack may carry unique metadata
         List<ItemStack> taken = new ArrayList<>();
-        ItemStack[] reserved = reserveItems(player.getInventory().getStorageContents(), itemId, (int) fill, taken);
+        ItemStack[] reserved = reserveItems(player.getInventory().getStorageContents(), itemId, (int) fill, firstSlot, taken);
         if (reserved == null) {
             return failed(TradeResult.Status.INSUFFICIENT_ITEMS, TradeSide.SELL, itemId,
                     messages.get("trade.reasons.inventory-changed", "Your inventory changed. Please try again."));
@@ -1004,6 +1046,12 @@ public final class BazaarService {
             }
         }
         guard.observe(player, side, itemId, qty, total);
+        try {
+            tradeListener.traded(player, side, itemId, qty, total);
+        } catch (RuntimeException | LinkageError e) {
+            // the trade is done; a listener's mistake must not make it look failed
+            logger.log(Level.WARNING, "Telling other plugins about a bazaar trade failed", e);
+        }
     }
 
     /** Admin set or reset; {@code mid} must already be clamped. Completes on the main thread with the new row, null when it was not saved. */
@@ -1095,13 +1143,14 @@ public final class BazaarService {
     }
 
     // works on clones, never live stacks; null means the quote is stale. taken gets a copy of each part removed
-    private ItemStack[] reserveItems(ItemStack[] original, String itemId, int amount, List<ItemStack> taken) {
+    private ItemStack[] reserveItems(ItemStack[] original, String itemId, int amount, int firstSlot,
+                                     List<ItemStack> taken) {
         int remaining = amount;
         ItemStack[] contents = new ItemStack[original.length];
         for (int i = 0; i < original.length; i++) {
             contents[i] = original[i] == null ? null : original[i].clone();
         }
-        for (int i = 0; i < contents.length && remaining > 0; i++) {
+        for (int i = firstSlot; i < contents.length && remaining > 0; i++) {
             ItemStack stack = contents[i];
             if (!eco.matches(itemId, stack)) {
                 continue;
