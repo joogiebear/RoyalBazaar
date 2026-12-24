@@ -1,15 +1,15 @@
 name: Build
 
-# Compile + test on every push/PR to main. Catches breakage (e.g. an unresolved
+# Compile + test on every push/PR to main and dev. Catches breakage (e.g. an unresolved
 # dependency or a failing test) long before the Friday release job runs.
 on:
   push:
-    branches: [ main ]
+    branches: [ main, dev ]
     paths-ignore:
       - '**.md'
       - '.github/release/**'
   pull_request:
-    branches: [ main ]
+    branches: [ main, dev ]
   workflow_dispatch:
 
 jobs:
