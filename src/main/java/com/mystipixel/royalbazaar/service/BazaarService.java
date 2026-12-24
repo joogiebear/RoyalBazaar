@@ -17,18 +17,29 @@ import com.mystipixel.royalbazaar.market.TradeResult;
 import com.mystipixel.royalbazaar.market.TradeSide;
 import com.mystipixel.royalbazaar.message.MessageManager;
 import com.mystipixel.royalcommon.storage.BusyGuard;
+import com.mystipixel.royalcommon.hooks.SkyblockSave;
 import com.mystipixel.royalcommon.storage.DbExecutor;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
+import java.util.function.LongConsumer;
+import java.util.function.LongFunction;
 import java.util.function.Supplier;
 import java.util.function.ToDoubleFunction;
 import java.util.logging.Level;
@@ -55,9 +66,20 @@ public final class BazaarService {
     private final Logger logger;
     // RoyalMayors' bazaar_spread multiplier for a player, 1.0 without it; read on the main thread only
     private final ToDoubleFunction<UUID> spreadModifier;
+    private TradeListener tradeListener = TradeListener.NONE;
+    // RoyalMayors' bazaar_tax multiplier, as spreadModifier
+    private ToDoubleFunction<UUID> taxModifier = player -> 1.0;
+    // reads that take too long to run between trades
+    private DbExecutor slowReads;
+    private volatile TradeGate gate = TradeGate.OPEN;
+    private final SkyblockSave saver;
     // one trade (or sell-all run) per player at a time, so a double click can't spend the same quote twice
     private final BusyGuard<UUID> busy = new BusyGuard<>();
     private volatile boolean closed;
+    // removals other plugins' storages haven't answered yet; main thread, also the lock for stopped
+    private final Set<StorageTake> storageTakes = new HashSet<>();
+    private boolean stopped;
+    private long storageTimeoutMillis = 30_000;
 
     public BazaarService(MarketManager market, BazaarDatabase database, DbExecutor db, PriceRefresher prices,
                          VaultHook vault, EcoHook eco, EconGuardHook guard, PluginConfig config,
@@ -68,9 +90,18 @@ public final class BazaarService {
     public BazaarService(MarketManager market, BazaarDatabase database, DbExecutor db, PriceRefresher prices,
                          VaultHook vault, EcoHook eco, EconGuardHook guard, PluginConfig config,
                          MessageManager messages, Logger logger, ToDoubleFunction<UUID> spreadModifier) {
+        this(market, database, db, prices, vault, eco, guard, config, messages, logger, spreadModifier,
+                new SkyblockSave(logger));
+    }
+
+    public BazaarService(MarketManager market, BazaarDatabase database, DbExecutor db, PriceRefresher prices,
+                         VaultHook vault, EcoHook eco, EconGuardHook guard, PluginConfig config,
+                         MessageManager messages, Logger logger, ToDoubleFunction<UUID> spreadModifier,
+                         SkyblockSave saver) {
         this.market = market;
         this.database = database;
         this.db = db;
+        this.slowReads = db;
         this.prices = prices;
         this.vault = vault;
         this.eco = eco;
@@ -79,10 +110,71 @@ public final class BazaarService {
         this.messages = messages;
         this.logger = logger;
         this.spreadModifier = spreadModifier;
+        this.saver = saver;
     }
 
     public PluginConfig config() {
         return config;
+    }
+
+    /** What every trade asks before it starts, after the bazaar-closing check. Set once in onEnable. */
+    public void gate(TradeGate gate) {
+        this.gate = gate == null ? TradeGate.OPEN : gate;
+    }
+
+    /** What a player's sell tax is multiplied by, read on the main thread. Set once in onEnable. */
+    public void taxModifier(ToDoubleFunction<UUID> modifier) {
+        this.taxModifier = modifier;
+    }
+
+    /** Runs reports on another database thread than the trades. Set once in onEnable. */
+    public void slowReads(DbExecutor reader) {
+        this.slowReads = reader;
+    }
+
+    /** Units and coins per item since {@code sinceTs}, over every server. Completes on the main thread. */
+    public CompletableFuture<Map<String, BazaarDatabase.Flow>> flowSince(long sinceTs) {
+        return slowReads.submit("read money flow", () -> database.flowSince(sinceTs))
+                .whenCompleteAsync((flow, failure) -> { }, db.mainThread());
+    }
+
+    /** The player's newest trades. Completes on the main thread. */
+    public CompletableFuture<List<BazaarDatabase.LoggedTrade>> history(UUID player, int limit, int offset) {
+        return slowReads.submit("read trades of " + player, () -> database.history(player, limit, offset))
+                .whenCompleteAsync((trades, failure) -> { }, db.mainThread());
+    }
+
+    /** What to call an item id in a list of old trades; the item may no longer be sold here. */
+    public String displayName(String itemId) {
+        MarketItem item = market.get(itemId);
+        return item == null ? itemId : displayNameFor(item);
+    }
+
+    /** "Bought" or "Sold". */
+    public String sideName(TradeSide side) {
+        return side == TradeSide.BUY ? messages.get("history.bought", "&aBought") : messages.get("history.sold", "&eSold");
+    }
+
+    /** How long ago {@code ts} was, in the largest unit that fits. */
+    public String ago(long ts) {
+        long minutes = Math.max(0, System.currentTimeMillis() - ts) / 60_000;
+        if (minutes < 60) {
+            return messages.format("history.minutes-ago", "{n}m ago", Map.of("n", String.valueOf(minutes)));
+        }
+        if (minutes < 60 * 24) {
+            return messages.format("history.hours-ago", "{n}h ago", Map.of("n", String.valueOf(minutes / 60)));
+        }
+        return messages.format("history.days-ago", "{n}d ago", Map.of("n", String.valueOf(minutes / 60 / 24)));
+    }
+
+    /** Told about every trade that went through. Set once in onEnable. */
+    public void onTrade(TradeListener listener) {
+        this.tradeListener = listener == null ? TradeListener.NONE : listener;
+    }
+
+    // for tests
+    void storageTimeout(Duration timeout) {
+        storageTimeoutMillis = timeout.toMillis();
     }
 
     /** Refuses new trades; trades already started still finish. For onDisable. */
@@ -111,15 +203,16 @@ public final class BazaarService {
     }
 
     /**
-     * The curve {@code player} trades {@code item} on: the item's own, with the spread a mayor perk gives
-     * them. Main thread; the trade carries this curve to the database thread, so the multiplier is the one
+     * The curve {@code player} trades {@code item} on: the item's own, with the spread and sell tax a mayor perk
+     * gives them. Main thread; the trade carries this curve to the database thread, so the multiplier is the one
      * read when the trade was quoted. Without RoyalMayors this is {@code item.curve()} itself.
      */
     private Curve curveFor(MarketItem item, Player player) {
         if (player == null) {
             return item.curve();
         }
-        return item.curveFor(spreadModifier.applyAsDouble(player.getUniqueId()));
+        return item.curveFor(spreadModifier.applyAsDouble(player.getUniqueId()),
+                item.curve().sellTax() > 0 ? taxModifier.applyAsDouble(player.getUniqueId()) : 1.0);
     }
 
     /** Shown in place of a price for a direction the item can't be traded in. */
@@ -129,7 +222,8 @@ public final class BazaarService {
 
     /**
      * Extra conditions on a buy. {@code markup} multiplies the price (the extra goes to nobody);
-     * {@code maxCost} refuses the buy as a moved price when the charge would be higher; {@code exact} refuses
+     * {@code maxCost} refuses the buy as a moved price when the charge would be higher, before rounding up to the
+     * economy's smallest unit; {@code exact} refuses
      * rather than fill part of the order or drop items when the inventory can't hold them all.
      */
     public record BuyTerms(double markup, double maxCost, boolean exact) {
@@ -162,7 +256,7 @@ public final class BazaarService {
         if (maxOrder > 0 && amount > maxOrder) {
             return -1;
         }
-        return PricingEngine.buyCost(item, amount);
+        return vault.charge(PricingEngine.buyCost(item, amount));
     }
 
     /**
@@ -174,7 +268,7 @@ public final class BazaarService {
         if (item == null || amount <= 0 || !item.tradeMode().allows(TradeSide.SELL) || item.frozen()) {
             return -1;
         }
-        return PricingEngine.sellProceeds(item, amount);
+        return vault.payout(PricingEngine.sellProceeds(item, amount));
     }
 
     /** How many of {@code itemId} the player carries, counted as a sell counts them. */
@@ -184,8 +278,8 @@ public final class BazaarService {
 
     /** How many more of {@code itemId} fit in the player's inventory; 0 when the item can't be built. */
     public long room(Player player, String itemId) {
-        ItemStack prototype = eco.resolve(itemId, 1);
-        return prototype == null ? 0 : spaceFor(player, itemId, prototype.getMaxStackSize(), Integer.MAX_VALUE);
+        ItemStack prototype = eco.create(itemId, 1);
+        return prototype == null ? 0 : spaceFor(player, prototype, Integer.MAX_VALUE);
     }
 
     /** The listed item {@code stack} is one of, or null. Scans every listing, so don't call it per tick. */
@@ -209,9 +303,14 @@ public final class BazaarService {
         return vault.formatPrice(amount);
     }
 
+    /** What a trade charges or pays, to the cent. */
+    public String formatTotal(double amount) {
+        return vault.formatTotal(amount);
+    }
+
     /** Completes on the main thread. */
     public CompletableFuture<TradeResult> sell(Player player, String itemId, long amount) {
-        return guarded(player, TradeSide.SELL, itemId, () -> startSell(player, itemId, amount));
+        return guarded(player, TradeSide.SELL, itemId, () -> startSell(player, itemId, amount, 0));
     }
 
     private CompletableFuture<TradeResult> guarded(Player player, TradeSide side, String itemId,
@@ -253,6 +352,9 @@ public final class BazaarService {
             return TradeResult.fail(TradeResult.Status.ERROR, side, itemId,
                     messages.get("trade.reasons.closed", "The bazaar is closing. Please try again shortly."));
         }
+        if (!gate.allows(player, side, itemId)) {
+            return TradeResult.fail(TradeResult.Status.CANCELLED, side, itemId, "");
+        }
         if (!busy.tryEnter(player.getUniqueId())) {
             return TradeResult.fail(TradeResult.Status.BUSY, side, itemId,
                     messages.get("trade.reasons.busy", "Your last trade is still going through."));
@@ -286,7 +388,7 @@ public final class BazaarService {
         }
         // clamp before pricing so cost and the (int) delivery below describe the same quantity
         amount = Math.min(amount, Integer.MAX_VALUE);
-        ItemStack prototype = eco.resolve(itemId, 1);
+        ItemStack prototype = eco.create(itemId, 1);
         if (prototype == null) {
             return failed(TradeResult.Status.DISABLED, TradeSide.BUY, itemId,
                     messages.get("trade.reasons.unavailable", "This item is currently unavailable."));
@@ -294,13 +396,14 @@ public final class BazaarService {
 
         Curve curve = curveFor(item, player);
         double quoted = item.mid();
-        double cost = PricingEngine.buyCost(curve, quoted, amount) * terms.markup();
+        double price = PricingEngine.buyCost(curve, quoted, amount) * terms.markup();
         // relative slack so a caller passing back the exact figure it quoted isn't refused over rounding
         // written as a negated <= so a maxCost that is not a number refuses the buy instead of lifting the cap
-        if (!(cost <= terms.maxCost() * (1 + 1e-9))) {
+        if (!(price <= terms.maxCost() * (1 + 1e-9))) {
             return failed(TradeResult.Status.PRICE_MOVED, TradeSide.BUY, itemId,
                     messages.get("trade.reasons.price-moved", "The price just changed. Check it and try again."));
         }
+        double cost = vault.charge(price);
         if (!guard.allow(player, TradeSide.BUY, itemId, amount, cost)) {
             return failed(TradeResult.Status.REJECTED_BY_GUARD, TradeSide.BUY, itemId,
                     messages.get("trade.reasons.blocked", "Trade blocked."));
@@ -311,7 +414,7 @@ public final class BazaarService {
         }
 
         int maxStack = prototype.getMaxStackSize();
-        int fits = spaceFor(player, itemId, maxStack, (int) amount);
+        int fits = spaceFor(player, prototype, (int) amount);
         long fill = amount;
         if (fits < amount && terms.exact()) {
             return failed(TradeResult.Status.INVENTORY_FULL, TradeSide.BUY, itemId,
@@ -332,7 +435,8 @@ public final class BazaarService {
                     messages.get("trade.reasons.inventory-full", "Inventory full."));
         }
 
-        double charge = fill == amount ? cost : PricingEngine.buyCost(curve, quoted, fill) * terms.markup();
+        double charge = fill == amount ? cost
+                : vault.charge(PricingEngine.buyCost(curve, quoted, fill) * terms.markup());
         if (!vault.withdraw(player, charge)) {
             return failed(TradeResult.Status.INSUFFICIENT_FUNDS, TradeSide.BUY, itemId,
                     messages.get("trade.reasons.payment-failed", "Payment failed."));
@@ -369,7 +473,7 @@ public final class BazaarService {
         }
         giveItems(buyer, itemId, maxStack, (int) qty);
         // so a crash before the next autosave can't keep the money paid and lose the items, or the reverse
-        buyer.saveData();
+        saver.saveNowAsync(buyer.getUniqueId());
         recordLocally(buyer, itemId, TradeSide.BUY, qty, charge);
         return CompletableFuture.completedFuture(TradeResult.ok(TradeSide.BUY, itemId, qty, charge));
     }
@@ -413,7 +517,16 @@ public final class BazaarService {
      * the run could not start at all (another trade in progress, shutting down).
      */
     public record SellAllResult(int distinctItems, long units, double proceeds, int blocked, int retry,
-                                TradeResult refusal) {
+                                TradeResult refusal, List<String> skippedIds) {
+
+        public SellAllResult {
+            skippedIds = List.copyOf(skippedIds);
+        }
+
+        public SellAllResult(int distinctItems, long units, double proceeds, int blocked, int retry,
+                             TradeResult refusal) {
+            this(distinctItems, units, proceeds, blocked, retry, refusal, List.of());
+        }
 
         public SellAllResult(int distinctItems, long units, double proceeds, int blocked) {
             this(distinctItems, units, proceeds, blocked, 0, null);
@@ -426,36 +539,96 @@ public final class BazaarService {
         SellAllResult plus(TradeResult result) {
             if (result.ok()) {
                 return new SellAllResult(distinctItems + 1, units + result.filled(), proceeds + result.total(),
-                        blocked, retry, null);
+                        blocked, retry, null, skippedIds);
             }
             // vetoed by EconGuard or frozen by an admin
             if (result.status() == TradeResult.Status.REJECTED_BY_GUARD
                     || result.status() == TradeResult.Status.DISABLED) {
-                return new SellAllResult(distinctItems, units, proceeds, blocked + 1, retry, null);
+                return new SellAllResult(distinctItems, units, proceeds, blocked + 1, retry, null,
+                        skipping(result.itemId()));
             }
             if (result.status() == TradeResult.Status.PRICE_MOVED || result.status() == TradeResult.Status.ERROR) {
-                return new SellAllResult(distinctItems, units, proceeds, blocked, retry + 1, null);
+                return new SellAllResult(distinctItems, units, proceeds, blocked, retry + 1, null,
+                        skipping(result.itemId()));
             }
-            return this;
+            return new SellAllResult(distinctItems, units, proceeds, blocked, retry, null, skipping(result.itemId()));
         }
+
+        // an id listed as skipped, for callers that say which items didn't sell
+        SellAllResult skip(String itemId) {
+            return new SellAllResult(distinctItems, units, proceeds, blocked, retry, refusal, skipping(itemId));
+        }
+
+        private List<String> skipping(String itemId) {
+            if (itemId == null || skippedIds.contains(itemId)) {
+                return skippedIds;
+            }
+            List<String> more = new ArrayList<>(skippedIds);
+            more.add(itemId);
+            return more;
+        }
+    }
+
+    /** One item type a sell-all would sell: how many, and what they pay on their own right now. */
+    public record SellAllLine(MarketItem item, int amount, double value) {
+    }
+
+    /** What {@link #sellAll} would sell now, in the order of {@code scope}. Prices can still move before it runs. */
+    public List<SellAllLine> sellAllPlan(Player player, Collection<MarketItem> scope) {
+        List<SellAllLine> plan = new ArrayList<>();
+        for (MarketItem item : scope) {
+            if (!inSellAll(item) || item.frozen()) {
+                continue;
+            }
+            int held = held(player, item.id(), sellAllFrom());
+            double value = held <= 0 ? 0
+                    : vault.payout(PricingEngine.sellProceeds(curveFor(item, player), item.mid(), held));
+            if (value > 0) {
+                plan.add(new SellAllLine(item, held, value));
+            }
+        }
+        return plan;
+    }
+
+    private static boolean inSellAll(MarketItem item) {
+        return item.inSellAll() && item.tradeMode().allows(TradeSide.SELL);
+    }
+
+    // the first inventory slot a sell-all touches; the hotbar is 0 to 8
+    private int sellAllFrom() {
+        return config.sellAllSkipsHotbar() ? 9 : 0;
+    }
+
+    private int held(Player player, String itemId, int firstSlot) {
+        return firstSlot == 0 ? eco.countHeld(player, itemId) : eco.countHeld(player, itemId, firstSlot);
     }
 
     /**
      * Sell everything in the inventory that {@code scope} covers, one item after another. Blocked or
-     * frozen items are counted and skipped rather than aborting the run; buy-only items are skipped
-     * without counting. Completes on the main thread.
+     * frozen items are counted and skipped rather than aborting the run; buy-only items, those with
+     * {@code sell_all: false} and, if configured, the hotbar are skipped without counting. Completes on the
+     * main thread.
      */
     public CompletableFuture<SellAllResult> sellAll(Player player, Collection<MarketItem> scope) {
+        Map<String, Long> all = new LinkedHashMap<>();
+        for (MarketItem listed : scope) {
+            all.put(listed.id(), Long.MAX_VALUE);
+        }
+        return sellAll(player, all);
+    }
+
+    /** {@link #sellAll(Player, Collection)} for the items in {@code amounts}, at most that many of each. */
+    public CompletableFuture<SellAllResult> sellAll(Player player, Map<String, Long> amounts) {
         TradeResult refused = refuseStart(player, TradeSide.SELL, null);
         if (refused != null) {
             return CompletableFuture.completedFuture(new SellAllResult(0, 0, 0, 0, 0, refused));
         }
-        List<String> ids = new ArrayList<>();
-        for (MarketItem listed : scope) {
-            ids.add(listed.id());
-        }
+        UUID owner = player.getUniqueId();
+        int firstSlot = sellAllFrom();
         CompletableFuture<SellAllResult> run = CompletableFuture.completedFuture(new SellAllResult(0, 0, 0, 0));
-        for (String id : ids) {
+        for (Map.Entry<String, Long> line : new LinkedHashMap<>(amounts).entrySet()) {
+            String id = line.getKey();
+            long most = line.getValue();
             run = run.thenCompose(sofar -> {
                 // looked up again: the caller's collection can predate a reload that changed the mode
                 MarketItem item = market.get(id);
@@ -465,13 +638,12 @@ public final class BazaarService {
                 if (current == null) {
                     return CompletableFuture.completedFuture(sofar);
                 }
-                if (item == null || !item.tradeMode().allows(TradeSide.SELL) || eco.countHeld(current, id) <= 0) {
+                if (item == null || !inSellAll(item) || held(current, id, firstSlot) <= 0) {
                     return CompletableFuture.completedFuture(sofar);
                 }
-                return startSell(current, id, Long.MAX_VALUE).thenApply(sofar::plus);
+                return startSell(current, id, most, firstSlot).thenApply(sofar::plus);
             });
         }
-        UUID owner = player.getUniqueId();
         return run.handle((result, failure) -> {
             busy.exit(owner);
             if (failure == null) {
@@ -484,7 +656,71 @@ public final class BazaarService {
         });
     }
 
-    private CompletableFuture<TradeResult> startSell(Player player, String itemId, long amount) {
+    /**
+     * Sells up to {@code amount} of {@code itemId} from storage other than the player's inventory (another
+     * plugin's, such as RoyalSacks). Every check of a normal sale runs first; then {@code take} is called once
+     * with how many to remove, at most {@code amount}. It must remove exactly that many and complete true once
+     * the removal is stored, or remove nothing and complete false. A removal not answered within 30 seconds
+     * refuses the sale, and is given back should it still happen. If the trade or the payment then fails,
+     * {@code giveBack} is called once on the main thread with the same number, possibly after the player left.
+     * Completes on the main thread.
+     */
+    public CompletableFuture<TradeResult> sellFrom(Player player, String itemId, long amount,
+                                                   LongFunction<CompletableFuture<Boolean>> take,
+                                                   LongConsumer giveBack) {
+        return guarded(player, TradeSide.SELL, itemId, () -> startSellFrom(player, itemId, amount, take, giveBack));
+    }
+
+    /**
+     * {@link #sellFrom} for several items in one run, one after another, like {@link #sellAll}. Items that
+     * can't be sold (unknown, buy-only, frozen, vetoed, price moved) are skipped and listed in
+     * {@link SellAllResult#skippedIds()}; for those take is never called, or its removal is given back.
+     */
+    public CompletableFuture<SellAllResult> sellAllFrom(Player player, Map<String, Long> amounts,
+                                                        BiFunction<String, Long, CompletableFuture<Boolean>> take,
+                                                        BiConsumer<String, Long> giveBack) {
+        TradeResult refused = refuseStart(player, TradeSide.SELL, null);
+        if (refused != null) {
+            return CompletableFuture.completedFuture(new SellAllResult(0, 0, 0, 0, 0, refused));
+        }
+        Map<String, Long> order = new LinkedHashMap<>(amounts);
+        CompletableFuture<SellAllResult> run = CompletableFuture.completedFuture(new SellAllResult(0, 0, 0, 0));
+        for (Map.Entry<String, Long> entry : order.entrySet()) {
+            String id = entry.getKey();
+            long amount = entry.getValue() == null ? 0 : entry.getValue();
+            run = run.thenCompose(sofar -> {
+                // the storage belongs to the player: stop when they left, as the inventory sell-all does.
+                // Also stop at shutdown rather than start another removal
+                if (closed || live(player) == null) {
+                    return CompletableFuture.completedFuture(sofar);
+                }
+                MarketItem item = market.get(id);
+                if (amount <= 0) {
+                    return CompletableFuture.completedFuture(sofar);
+                }
+                if (item == null || !item.tradeMode().allows(TradeSide.SELL)) {
+                    return CompletableFuture.completedFuture(sofar.skip(id));
+                }
+                return startSellFrom(player, id, amount, n -> take.apply(id, n), n -> giveBack.accept(id, n))
+                        .thenApply(sofar::plus);
+            });
+        }
+        UUID owner = player.getUniqueId();
+        return run.handle((result, failure) -> {
+            busy.exit(owner);
+            if (failure == null) {
+                return result;
+            }
+            logger.log(Level.SEVERE, "Bazaar sale from storage by " + player.getName() + " (" + owner
+                    + ") failed part way; check their balance and storage.", failure);
+            return new SellAllResult(0, 0, 0, 0, 0, TradeResult.fail(TradeResult.Status.ERROR, TradeSide.SELL, null,
+                    messages.get("trade.reasons.generic", "Trade failed.")));
+        });
+    }
+
+    private CompletableFuture<TradeResult> startSellFrom(Player player, String itemId, long amount,
+                                                         LongFunction<CompletableFuture<Boolean>> take,
+                                                         LongConsumer giveBack) {
         MarketItem item = market.get(itemId);
         if (item == null) {
             return failed(TradeResult.Status.UNKNOWN_ITEM, TradeSide.SELL, itemId,
@@ -502,7 +738,198 @@ public final class BazaarService {
             return failed(TradeResult.Status.ERROR, TradeSide.SELL, itemId,
                     messages.get("trade.reasons.invalid-amount", "Invalid amount."));
         }
-        int held = eco.countHeld(player, itemId);
+        long fill = amount;
+        Curve curve = curveFor(item, player);
+        double quoted = item.mid();
+        double value = PricingEngine.sellProceeds(curve, quoted, fill);
+        double proceeds = vault.payout(value);
+        if (proceeds <= 0 && value > 0) {
+            return worthNothing(itemId);
+        }
+        if (!guard.allow(player, TradeSide.SELL, itemId, fill, proceeds)) {
+            return failed(TradeResult.Status.REJECTED_BY_GUARD, TradeSide.SELL, itemId,
+                    messages.get("trade.reasons.blocked", "Trade blocked."));
+        }
+        UUID seller = player.getUniqueId();
+        StorageTake storage = new StorageTake(player.getName() + " (" + seller + ")", itemId, fill, giveBack);
+        storageTakes.add(storage);
+        storage.start(take);
+        return storage.answer.handleAsync((taken, failure) -> {
+                    storageTakes.remove(storage);
+                    if (failure != null) {
+                        logger.log(Level.SEVERE, "Taking " + storage + " out of storage for a bazaar sale did not answer"
+                                + " properly; nothing was sold. If the items turn out to be taken later they are given"
+                                + " back; otherwise check that player's storage.", failure);
+                    }
+                    return failure == null && taken;
+                }, db.mainThread())
+                .thenCompose(taken -> {
+                    if (!taken) {
+                        return failed(TradeResult.Status.INSUFFICIENT_ITEMS, TradeSide.SELL, itemId,
+                                messages.get("trade.reasons.storage-changed",
+                                        "Those items are no longer there. Please try again."));
+                    }
+                    return db.submit("sell " + itemId + " from storage",
+                                    () -> database.trade(curve, TradeSide.SELL, fill, quoted, seller, proceeds))
+                            .handleAsync((outcome, failure) -> outcome, db.mainThread())
+                            .thenCompose(outcome -> finishSellFrom(player, curve, fill, proceeds, outcome, giveBack));
+                });
+    }
+
+    // main thread; outcome is null when the transaction failed
+    private CompletableFuture<TradeResult> finishSellFrom(Player player, Curve curve, long qty, double proceeds,
+                                                          TradeOutcome outcome, LongConsumer giveBack) {
+        String itemId = curve.id();
+        if (outcome == null || !outcome.ok()) {
+            returnToStorage(player, itemId, qty, giveBack);
+            if (outcome != null) {
+                prices.accept(outcome.row());
+            }
+            return CompletableFuture.completedFuture(refusal(TradeSide.SELL, itemId, outcome,
+                    messages.get("trade.reasons.failed-returned", "The trade didn't go through. Your items have been returned.")));
+        }
+        prices.accept(outcome.row());
+        if (!vault.deposit(player, proceeds)) {
+            return undo(curve, TradeSide.SELL, qty, outcome.logId()).thenApply(ignored -> {
+                returnToStorage(player, itemId, qty, giveBack);
+                return TradeResult.fail(TradeResult.Status.ERROR, TradeSide.SELL, itemId,
+                        messages.get("trade.reasons.payment-failed-returned",
+                                "Payment failed. Your items have been returned."));
+            });
+        }
+        // the items were never in the inventory, so there is no player file to save
+        Player seller = live(player);
+        recordLocally(seller != null ? seller : player, itemId, TradeSide.SELL, qty, proceeds);
+        return CompletableFuture.completedFuture(TradeResult.ok(TradeSide.SELL, itemId, qty, proceeds));
+    }
+
+    private void returnToStorage(Player player, String itemId, long qty, LongConsumer giveBack) {
+        returnToStorage(player.getName() + " (" + player.getUniqueId() + ")", itemId, qty, giveBack);
+    }
+
+    private void returnToStorage(String owner, String itemId, long qty, LongConsumer giveBack) {
+        try {
+            giveBack.accept(qty);
+        } catch (RuntimeException | LinkageError e) {
+            logger.log(Level.SEVERE, "Could not return " + qty + " " + itemId + " to the storage of " + owner
+                    + " after a bazaar sale was refused. Give them back by hand.", e);
+        }
+    }
+
+    /**
+     * For onDisable, after {@link #close} and before the last database work runs: waits for storages asked to
+     * remove items, so those sales still go through or are given back. A storage that hasn't answered by then
+     * sells nothing. {@code drain} runs what is queued for the main thread.
+     */
+    public void finishStorageTakes(Runnable drain, Duration timeout) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        drain.run();
+        while (!storageTakes.isEmpty() && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            drain.run();
+        }
+        for (StorageTake late : List.copyOf(storageTakes)) {
+            late.answer.completeExceptionally(new TimeoutException("RoyalBazaar is shutting down"));
+        }
+    }
+
+    /** For onDisable, once nothing runs the main-thread queue any more. */
+    public void stopped() {
+        synchronized (storageTakes) {
+            stopped = true;
+        }
+    }
+
+    /**
+     * One removal another plugin's storage was asked for. {@code answer} is what the sale goes by: the storage's
+     * own answer, or a failure when none came in time. Items removed after that are given back, so a slow
+     * storage neither loses them nor holds the player's trade slot.
+     */
+    private final class StorageTake {
+        private final CompletableFuture<Boolean> answer = new CompletableFuture<>();
+        private final String owner;
+        private final String itemId;
+        private final long qty;
+        private final LongConsumer giveBack;
+
+        StorageTake(String owner, String itemId, long qty, LongConsumer giveBack) {
+            this.owner = owner;
+            this.itemId = itemId;
+            this.qty = qty;
+            this.giveBack = giveBack;
+        }
+
+        void start(LongFunction<CompletableFuture<Boolean>> take) {
+            CompletableFuture<Boolean> removal;
+            try {
+                removal = take.apply(qty);
+            } catch (RuntimeException | LinkageError e) {
+                answer.completeExceptionally(e);
+                return;
+            }
+            if (removal == null) {
+                answer.complete(false);
+                return;
+            }
+            removal.whenComplete((removed, failure) -> {
+                if (failure != null) {
+                    answer.completeExceptionally(failure);
+                } else if (!answer.complete(Boolean.TRUE.equals(removed)) && Boolean.TRUE.equals(removed)) {
+                    late();
+                }
+            });
+            answer.orTimeout(storageTimeoutMillis, TimeUnit.MILLISECONDS);
+        }
+
+        // any thread: the sale was already given up
+        private void late() {
+            logger.warning("Storage took " + this + " only after the bazaar sale was given up; giving them back.");
+            synchronized (storageTakes) {
+                if (!stopped) {
+                    db.mainThread().execute(() -> returnToStorage(owner, itemId, qty, giveBack));
+                    return;
+                }
+            }
+            // the plugin is disabled, so nothing can hand this to the main thread any more
+            returnToStorage(owner, itemId, qty, giveBack);
+        }
+
+        @Override
+        public String toString() {
+            return qty + " " + itemId + " of " + owner;
+        }
+    }
+
+    // an economy without decimals pays nothing for a few cheap items; selling them would just delete them
+    private CompletableFuture<TradeResult> worthNothing(String itemId) {
+        return failed(TradeResult.Status.INSUFFICIENT_ITEMS, TradeSide.SELL, itemId,
+                messages.get("trade.reasons.worth-nothing", "That is worth less than one coin. Sell more at once."));
+    }
+
+    private CompletableFuture<TradeResult> startSell(Player player, String itemId, long amount, int firstSlot) {
+        MarketItem item = market.get(itemId);
+        if (item == null) {
+            return failed(TradeResult.Status.UNKNOWN_ITEM, TradeSide.SELL, itemId,
+                    messages.get("trade.reasons.unknown-item", "Unknown item."));
+        }
+        TradeResult refused = tradeModeRefusal(item, TradeSide.SELL);
+        if (refused != null) {
+            return CompletableFuture.completedFuture(refused);
+        }
+        if (item.frozen()) {
+            return failed(TradeResult.Status.DISABLED, TradeSide.SELL, itemId,
+                    messages.get("trade.reasons.frozen", "This item is temporarily frozen."));
+        }
+        if (amount <= 0) {
+            return failed(TradeResult.Status.ERROR, TradeSide.SELL, itemId,
+                    messages.get("trade.reasons.invalid-amount", "Invalid amount."));
+        }
+        int held = held(player, itemId, firstSlot);
         if (held <= 0) {
             return failed(TradeResult.Status.INSUFFICIENT_ITEMS, TradeSide.SELL, itemId,
                     messages.get("trade.reasons.none-to-sell", "You have none to sell."));
@@ -510,7 +937,11 @@ public final class BazaarService {
         long fill = Math.min(amount, held); // amount == Long.MAX_VALUE for "sell all"
         Curve curve = curveFor(item, player);
         double quoted = item.mid();
-        double proceeds = PricingEngine.sellProceeds(curve, quoted, fill);
+        double value = PricingEngine.sellProceeds(curve, quoted, fill);
+        double proceeds = vault.payout(value);
+        if (proceeds <= 0 && value > 0) {
+            return worthNothing(itemId);
+        }
 
         if (!guard.allow(player, TradeSide.SELL, itemId, fill, proceeds)) {
             return failed(TradeResult.Status.REJECTED_BY_GUARD, TradeSide.SELL, itemId,
@@ -520,7 +951,7 @@ public final class BazaarService {
         // plan on cloned stacks and hand back what was taken on refusal; never rebuild stacks from the id,
         // a custom stack may carry unique metadata
         List<ItemStack> taken = new ArrayList<>();
-        ItemStack[] reserved = reserveItems(player.getInventory().getStorageContents(), itemId, (int) fill, taken);
+        ItemStack[] reserved = reserveItems(player.getInventory().getStorageContents(), itemId, (int) fill, firstSlot, taken);
         if (reserved == null) {
             return failed(TradeResult.Status.INSUFFICIENT_ITEMS, TradeSide.SELL, itemId,
                     messages.get("trade.reasons.inventory-changed", "Your inventory changed. Please try again."));
@@ -556,10 +987,11 @@ public final class BazaarService {
         }
         Player seller = live(player);
         if (seller != null) {
-            // so a crash before the next autosave can't bring the sold items back
-            seller.saveData();
+            // so a crash before the next autosave can't bring the sold items back; on RoyalSkyblock the saves of
+            // a sell-all fold into one a second
+            saver.saveNowAsync(seller.getUniqueId());
         }
-        recordLocally(player, itemId, TradeSide.SELL, qty, proceeds);
+        recordLocally(seller != null ? seller : player, itemId, TradeSide.SELL, qty, proceeds);
         return CompletableFuture.completedFuture(TradeResult.ok(TradeSide.SELL, itemId, qty, proceeds));
     }
 
@@ -658,7 +1090,7 @@ public final class BazaarService {
                             current.getWorld().dropItemNaturally(current.getLocation(), drop);
                         }
                     }
-                    current.saveData();
+                    saver.saveNowAsync(current.getUniqueId());
                     logger.info("Returned " + count + " item(s) to " + current.getName()
                             + " from a bazaar sale that was refused after they left.");
                     messages.send(current, "trade.returned-while-away",
@@ -678,18 +1110,32 @@ public final class BazaarService {
             }
         }
         guard.observe(player, side, itemId, qty, total);
+        try {
+            tradeListener.traded(player, side, itemId, qty, total);
+        } catch (RuntimeException | LinkageError e) {
+            // the trade is done; a listener's mistake must not make it look failed
+            logger.log(Level.WARNING, "Telling other plugins about a bazaar trade failed", e);
+        }
     }
 
     /** Admin set or reset; {@code mid} must already be clamped. Completes on the main thread with the new row, null when it was not saved. */
     public CompletableFuture<StateRow> setMid(String itemId, double mid) {
-        return db.submit("set price " + itemId, () -> database.setMid(itemId, mid))
+        Curve curve = storedBy(itemId);
+        return db.submit("set price " + itemId, () -> database.setMid(curve.stateId(), curve.toStored(mid)))
                 .handleAsync(this::accepted, db.mainThread());
     }
 
-    /** Freezes or unfreezes an item on every server. Completes on the main thread with the new row, null when it was not saved. */
+    /** Freezes or unfreezes an item, and those sharing its price, on every server. Completes on the main thread with the new row, null when it was not saved. */
     public CompletableFuture<StateRow> setFrozen(String itemId, boolean frozen) {
-        return db.submit((frozen ? "freeze " : "unfreeze ") + itemId, () -> database.setFrozen(itemId, frozen))
+        String storedAs = storedBy(itemId).stateId();
+        return db.submit((frozen ? "freeze " : "unfreeze ") + itemId, () -> database.setFrozen(storedAs, frozen))
                 .handleAsync(this::accepted, db.mainThread());
+    }
+
+    // for an item a reload has just removed, a curve on a row of its own name, which is what it had
+    private Curve storedBy(String itemId) {
+        MarketItem item = market.get(itemId);
+        return item != null ? item.curve() : new Curve(itemId, 0, 0, 1, 0, 0, 1);
     }
 
     // null when the write failed (DbExecutor logged why), so callers still answer on the main thread
@@ -729,7 +1175,7 @@ public final class BazaarService {
         long high = capacity;
         while (low < high) {
             long mid = low + (high - low + 1) / 2;
-            if (PricingEngine.buyCost(curve, item.mid(), mid) <= balance) {
+            if (vault.charge(PricingEngine.buyCost(curve, item.mid(), mid)) <= balance) {
                 low = mid;
             } else {
                 high = mid - 1;
@@ -738,12 +1184,14 @@ public final class BazaarService {
         return low;
     }
 
-    private int spaceFor(Player player, String itemId, int max, int wanted) {
+    // counts only stacks the delivered ones merge with, as addItem does; a listing accepts more than that
+    private int spaceFor(Player player, ItemStack prototype, int wanted) {
+        int max = prototype.getMaxStackSize();
         int space = 0;
         for (ItemStack stack : player.getInventory().getStorageContents()) {
             if (stack == null || stack.getType().isAir()) {
                 space += max;
-            } else if (eco.matches(itemId, stack)) {
+            } else if (prototype.isSimilar(stack)) {
                 space += Math.max(0, max - stack.getAmount());
             }
             if (space >= wanted) {
@@ -757,7 +1205,7 @@ public final class BazaarService {
         int remaining = amount;
         while (remaining > 0) {
             int stackSize = Math.min(max, remaining);
-            ItemStack stack = eco.resolve(itemId, stackSize);
+            ItemStack stack = eco.create(itemId, stackSize);
             Map<Integer, ItemStack> overflow = player.getInventory().addItem(stack);
             for (ItemStack drop : overflow.values()) {
                 player.getWorld().dropItemNaturally(player.getLocation(), drop);
@@ -767,13 +1215,14 @@ public final class BazaarService {
     }
 
     // works on clones, never live stacks; null means the quote is stale. taken gets a copy of each part removed
-    private ItemStack[] reserveItems(ItemStack[] original, String itemId, int amount, List<ItemStack> taken) {
+    private ItemStack[] reserveItems(ItemStack[] original, String itemId, int amount, int firstSlot,
+                                     List<ItemStack> taken) {
         int remaining = amount;
         ItemStack[] contents = new ItemStack[original.length];
         for (int i = 0; i < original.length; i++) {
             contents[i] = original[i] == null ? null : original[i].clone();
         }
-        for (int i = 0; i < contents.length && remaining > 0; i++) {
+        for (int i = firstSlot; i < contents.length && remaining > 0; i++) {
             ItemStack stack = contents[i];
             if (!eco.matches(itemId, stack)) {
                 continue;
@@ -819,10 +1268,11 @@ public final class BazaarService {
         p.put("rbazaar_buy_price", buyable ? vault.formatPrice(PricingEngine.buyPrice(curve, mid)) : unavailable);
         p.put("rbazaar_sell_price", sellable ? vault.formatPrice(PricingEngine.sellPrice(curve, mid)) : unavailable);
         p.put("rbazaar_spread_pct", String.format("%.1f", curve.spread() * 100));
-        p.put("rbazaar_buy_cost_1", buyable ? vault.formatPrice(PricingEngine.buyCost(curve, mid, 1)) : unavailable);
-        p.put("rbazaar_buy_cost_64", buyable ? vault.formatPrice(PricingEngine.buyCost(curve, mid, 64)) : unavailable);
-        p.put("rbazaar_sell_value_1", sellable ? vault.formatPrice(PricingEngine.sellProceeds(curve, mid, 1)) : unavailable);
-        p.put("rbazaar_sell_value_64", sellable ? vault.formatPrice(PricingEngine.sellProceeds(curve, mid, 64)) : unavailable);
+        p.put("rbazaar_sell_tax_pct", String.format("%.1f", curve.sellTax() * 100));
+        p.put("rbazaar_buy_cost_1", buyable ? vault.formatTotal(vault.charge(PricingEngine.buyCost(curve, mid, 1))) : unavailable);
+        p.put("rbazaar_buy_cost_64", buyable ? vault.formatTotal(vault.charge(PricingEngine.buyCost(curve, mid, 64))) : unavailable);
+        p.put("rbazaar_sell_value_1", sellable ? vault.formatTotal(vault.payout(PricingEngine.sellProceeds(curve, mid, 1))) : unavailable);
+        p.put("rbazaar_sell_value_64", sellable ? vault.formatTotal(vault.payout(PricingEngine.sellProceeds(curve, mid, 64))) : unavailable);
         p.put("rbazaar_trade_mode", tradeModeLabel(item.tradeMode()));
         p.put("rbazaar_volume_24h", String.valueOf(item.volume().bought24h() + item.volume().sold24h()));
         p.put("rbazaar_change_24h", changePct(item));
@@ -832,11 +1282,12 @@ public final class BazaarService {
         String noWeekRange = messages.get("format.no-week-range", "-");
         p.put("rbazaar_low_7d", item.weekLow() > 0 ? vault.formatPrice(item.weekLow()) : noWeekRange);
         p.put("rbazaar_high_7d", item.weekHigh() > 0 ? vault.formatPrice(item.weekHigh()) : noWeekRange);
+        p.put("rbazaar_sparkline_24h", item.dayGraph().isEmpty() ? noWeekRange : item.dayGraph());
         if (viewer != null) {
             int held = eco.countHeld(viewer, item.id());
             p.put("rbazaar_held_amount", String.valueOf(held));
             p.put("rbazaar_sell_value_all", sellable
-                    ? vault.formatPrice(PricingEngine.sellProceeds(curve, mid, Math.max(1, held))) : unavailable);
+                    ? vault.formatTotal(vault.payout(PricingEngine.sellProceeds(curve, mid, Math.max(1, held)))) : unavailable);
         }
 
         // breadcrumb placeholders for product and buy menu titles

@@ -15,8 +15,10 @@ import org.bukkit.entity.Player;
 import org.bukkit.plugin.ServicesManager;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -28,7 +30,8 @@ class BazaarMarketServiceTest {
     private final MarketManager market = mock(MarketManager.class);
     private final BazaarService service = mock(BazaarService.class);
     private final GuiManager gui = mock(GuiManager.class);
-    private final Runnable reload = mock(Runnable.class);
+    @SuppressWarnings("unchecked")
+    private final Supplier<List<String>> reload = mock(Supplier.class);
     private final BazaarMarketService admin = new BazaarMarketService(messages, market, service, gui, null, reload);
 
     // floor 5, ceiling 50
@@ -165,5 +168,72 @@ class BazaarMarketServiceTest {
         command.onCommand(player, null, "bazaar", new String[]{"admin"});
         verify(menu).openAdmin(player);
         verify(messages, times(1)).send(eq(player), eq("admin-usage"), anyString());
+    }
+
+    @Test
+    void sellingFromStorageNeedsTheUsePermission() {
+        Player player = mock(Player.class);
+        when(messages.get(anyString(), anyString())).thenAnswer(i -> i.getArgument(1));
+        var one = admin.sellFrom(player, "minecraft:diamond", 5, n -> null, n -> { }).join();
+        assertFalse(one.ok());
+        assertEquals("You may not trade at the bazaar.", one.message());
+        var run = admin.sellAllFrom(player, Map.of("minecraft:diamond", 5L), (id, n) -> null, (id, n) -> { }).join();
+        assertEquals("You may not trade at the bazaar.", run.message());
+        verifyNoInteractions(service);
+
+        var buy = new com.mystipixel.royalbazaar.api.BazaarApi(service, messages)
+                .buy(player, "minecraft:diamond", 5, 100, 1).join();
+        assertFalse(buy.ok());
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void aStorageRunPassesOnTheSkippedIds() {
+        Player player = mock(Player.class);
+        when(player.hasPermission(BazaarMarketService.USE)).thenReturn(true);
+        when(service.sellAllFrom(any(), any(), any(), any())).thenReturn(CompletableFuture.completedFuture(
+                new BazaarService.SellAllResult(1, 30, 12.5, 1, 1, null, java.util.List.of("a", "b"))));
+        var run = admin.sellAllFrom(player, Map.of("a", 5L), (id, n) -> null, (id, n) -> { }).join();
+        assertEquals(1, run.items());
+        assertEquals(30, run.amount());
+        assertEquals(2, run.skipped());
+        assertEquals(java.util.List.of("a", "b"), run.skippedIds());
+        assertNull(run.message());
+    }
+
+    @Test
+    void aReloadThatKeptAnOldFileNeverSaysReloaded() {
+        CommandSender sender = mock(CommandSender.class);
+        when(sender.hasPermission(BazaarMarketService.PERMISSION)).thenReturn(true);
+        when(reload.get()).thenReturn(List.of("config.yml line 3: bad"), List.of());
+        assertFalse(admin.reload(sender));
+        verify(messages).send(eq(sender), eq("reload-failed"), anyString(), eq(Map.of("problem", "config.yml line 3: bad")));
+        verify(messages, never()).send(eq(sender), eq("reloaded"), anyString());
+        assertTrue(admin.reload(sender));
+        verify(messages).send(eq(sender), eq("reloaded"), anyString());
+    }
+
+    @Test
+    void theFlowReportNamesTheItemsThatCreatedTheMostFirst() {
+        CommandSender sender = admin();
+        when(service.flowSince(anyLong())).thenReturn(CompletableFuture.completedFuture(Map.of(
+                "small", new com.mystipixel.royalbazaar.data.BazaarDatabase.Flow(0, 0, 1, 10),
+                "sink", new com.mystipixel.royalbazaar.data.BazaarDatabase.Flow(1, 500, 0, 0),
+                "big", new com.mystipixel.royalbazaar.data.BazaarDatabase.Flow(0, 0, 9, 900))));
+        admin.flow(sender, null);
+        var order = inOrder(messages);
+        order.verify(messages).send(eq(sender), eq("admin-flow-total"), anyString(),
+                argThat((Map<String, String> v) -> v.get("net").startsWith("+410")));
+        order.verify(messages).send(eq(sender), eq("admin-flow-item"), anyString(),
+                argThat((Map<String, String> v) -> v.get("item").equals("big")));
+        order.verify(messages).send(eq(sender), eq("admin-flow-item"), anyString(),
+                argThat((Map<String, String> v) -> v.get("item").equals("small")));
+        order.verifyNoMoreInteractions();
+    }
+
+    @Test
+    void theFlowReportIsForAdminsOnly() {
+        admin.flow(mock(CommandSender.class), null);
+        verify(service, never()).flowSince(anyLong());
     }
 }

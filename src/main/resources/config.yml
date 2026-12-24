@@ -9,6 +9,11 @@ command-aliases: []
 
 # Items are configured in categories/*.yml, menus in gui/*.yml (EcoMenus-style layouts).
 
+gui:
+  # How often (seconds) the prices on an open product or buy menu are updated. 0 = only after the
+  # player's own trades.
+  refresh-seconds: 2
+
 engine:
   # How often prices drift back toward their base (mean reversion) and stats roll. Seconds.
   # With several servers on one database, one of them does this for all.
@@ -30,6 +35,13 @@ trading:
   # Largest quantity a single buy may request (2304 = a full inventory of 64-stacks). 0 = no limit.
   # Keep a limit with inventory-full: drop, or one order can drop thousands of stacks.
   max-order: 2304
+  # The Sell All button and /bazaar sellall. To leave single items out, set sell_all: false on them or
+  # under defaults: in their category file.
+  sell-all:
+    # Show what would be sold and for how much (gui/bazaar_sell_all.yml), and sell only after a click.
+    confirm: false
+    # Never sell what is in the hotbar.
+    skip-hotbar: false
   # Keep every item EcoShop also trades inside EcoShop's buy/sell range (spread included), even
   # without npc_floor / npc_ceiling. Outside it, players can buy from one and sell to the other at a
   # profit. Turn off only if the two shops deliberately disagree.
@@ -43,6 +55,10 @@ trading:
   # spread (0.5 = half). Never 0, so a round trip always costs something. The EcoShop guard is worked
   # out for this lowest spread. 1.0 turns mayor spread discounts off. Ignored without RoyalMayors.
   min-spread-multiplier: 0.5
+  # Percent taken from every sale, on top of the spread. The coins go to nobody, so this removes money from
+  # the economy. Prices in the menus already have it taken off. With RoyalMayors, a perk on bazaar_tax can
+  # lower it for a player. 0 = no tax, at most 90. "/bazaar admin flow" shows how much the bazaar pays out.
+  sell-tax-percent: 0
   # Item data namespaces that do not make a stack special. A vanilla listing only buys the plain
   # item, and any plugin data normally disqualifies a stack. List the namespaces of plugins that only
   # annotate items (an anti-dupe ownership mark, for example "antidupepro"), so tagged stacks still sell.
@@ -53,6 +69,8 @@ storage:
   # locks the item's price row, so prices stay the same on all of them. The categories/ files should
   # match on every server.
   type: SQLITE
+  # Seconds to wait for a connection, at startup and later, before giving up.
+  connection-timeout-seconds: 10
   sqlite-file: bazaar.db
   # MYSQL only: how often (seconds) this server picks up prices changed on another server.
   refresh-seconds: 5
@@ -67,4 +85,6 @@ storage:
     password: ""
     properties: "useSSL=false"
     pool-size: 10
+    # Seconds a trade waits for another server that is changing the same item's price.
+    lock-wait-seconds: 10
 

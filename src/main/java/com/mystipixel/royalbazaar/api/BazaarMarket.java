@@ -6,7 +6,12 @@ import org.bukkit.inventory.ItemStack;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
+import java.util.function.LongConsumer;
+import java.util.function.LongFunction;
 
 /**
  * The Bazaar for another plugin's menus, registered with Bukkit's {@code ServicesManager} once the Bazaar is
@@ -42,9 +47,19 @@ public interface BazaarMarket {
     /**
      * What a sell-all did: {@code items} distinct items sold, {@code amount} units for {@code total};
      * {@code skipped} items held back (frozen, blocked, or the price moved). {@code message} is set only
-     * when nothing could start, worded for the player.
+     * when nothing could start, worded for the player; empty when another plugin cancelled the
+     * {@code BazaarPreTradeEvent} and has told the player. {@code skippedIds} lists the ids that were not
+     * sold: held back, or (from storage) not listed or not sellable.
      */
-    record SellAll(int items, long amount, double total, int skipped, String message) {
+    record SellAll(int items, long amount, double total, int skipped, String message, List<String> skippedIds) {
+
+        public SellAll {
+            skippedIds = skippedIds == null ? List.of() : List.copyOf(skippedIds);
+        }
+
+        public SellAll(int items, long amount, double total, int skipped, String message) {
+            this(items, amount, total, skipped, message, List.of());
+        }
     }
 
     List<Category> categories();
@@ -84,6 +99,7 @@ public interface BazaarMarket {
     /**
      * Buys exactly {@code amount} into the player's inventory, or nothing: refused when it doesn't all fit,
      * or when the price at the moment of buying is above {@code maxCost} (pass the figure the player saw).
+     * The charge is then rounded up to the economy's smallest unit.
      */
     CompletableFuture<Trade> buy(Player player, String id, long amount, double maxCost);
 
@@ -92,6 +108,38 @@ public interface BazaarMarket {
 
     /** Sells everything the player holds of these items, one after another. */
     CompletableFuture<SellAll> sellAll(Player player, Collection<String> ids);
+
+    // -- Selling from another plugin's storage (RoyalSacks)
+
+    /**
+     * The listing id this stack sells as, by the same match as selling from the inventory (RoyalItems-dressed
+     * vanilla stacks included), or null when nothing listed matches. Scans every listing: look ids up once.
+     */
+    String idOf(ItemStack stack);
+
+    /**
+     * Sells up to {@code amount} of {@code id} from storage that isn't the player's inventory. Every check of
+     * an ordinary sale runs first ({@code royalbazaar.use}, the {@code BazaarPreTradeEvent}, trade mode, frozen,
+     * EconGuard, one trade per player at a time); only then is {@code take} called, once, with how many to
+     * remove: at most {@code amount}, possibly fewer. take removes exactly that many and completes true once the
+     * removal is stored, or removes nothing and completes false (the sale is then refused; also when it hasn't
+     * answered within 30 seconds). If the trade or the
+     * payment fails after a successful take, {@code giveBack} is called once on the main thread with the same
+     * number, possibly after the player has left: key it to what take captured, not to the online player. A take that
+     * completes true after the Bazaar gave up on it is given back too; if the Bazaar has been disabled by then,
+     * on the thread that completed it.
+     */
+    CompletableFuture<Trade> sellFrom(Player player, String id, long amount,
+                                      LongFunction<CompletableFuture<Boolean>> take, LongConsumer giveBack);
+
+    /**
+     * {@link #sellFrom} for several listings in one run: {@code amounts} maps listing id to how many to sell.
+     * take and giveBack also get the id; take is called at most once per id. Listings that are unknown, not
+     * sellable or held back are skipped and named in {@link SellAll#skippedIds()}.
+     */
+    CompletableFuture<SellAll> sellAllFrom(Player player, Map<String, Long> amounts,
+                                           BiFunction<String, Long, CompletableFuture<Boolean>> take,
+                                           BiConsumer<String, Long> giveBack);
 
     // -- Admin tools
 
@@ -107,6 +155,7 @@ public interface BazaarMarket {
     /** Frozen: trades refused and price held on every server until unfrozen. */
     CompletableFuture<Boolean> setFrozen(CommandSender sender, String id, boolean frozen);
 
-    /** Reloads config, categories and menus, like {@code /bazaar reload}. False without permission. */
+    /** Reloads config, categories and menus, like {@code /bazaar reload}. False without permission
+     * or when a file could not be read; the version from before then stays in use. */
     boolean reload(CommandSender sender);
 }

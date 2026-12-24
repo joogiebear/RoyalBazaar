@@ -4,14 +4,15 @@ import com.mystipixel.royalbazaar.market.Curve;
 import com.mystipixel.royalbazaar.market.PricingEngine;
 import com.mystipixel.royalbazaar.market.StateRow;
 import com.mystipixel.royalbazaar.market.TradeSide;
+import com.mystipixel.royalcommon.storage.Database;
+import com.mystipixel.royalcommon.storage.DatabaseSettings;
 import com.mystipixel.royalcommon.storage.Dialect;
+import com.mystipixel.royalcommon.storage.DuplicateServerCheck;
 import com.mystipixel.royalcommon.storage.Lease;
 import com.mystipixel.royalcommon.storage.SchemaVersion;
 import com.mystipixel.royalcommon.storage.Tx;
 import com.mystipixel.royalcommon.storage.TxRunner;
 import com.mystipixel.royalcommon.storage.VersionPoller;
-import com.zaxxer.hikari.HikariConfig;
-import com.zaxxer.hikari.HikariDataSource;
 import org.bukkit.configuration.ConfigurationSection;
 
 import javax.sql.DataSource;
@@ -28,8 +29,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
@@ -39,14 +40,15 @@ import java.util.logging.Logger;
  */
 public final class BazaarDatabase {
 
-    public enum Type { SQLITE, MYSQL }
-
     static final int SCHEMA_VERSION = 3;
-    static final int TRANSACTION_ATTEMPTS = 3;
+    // one for trades and one for the engine, whose statistics read a week of history; every transaction takes the
+    // write lock up front and waits its turn for it
+    private static final int SQLITE_CONNECTIONS = 2;
 
     private static final String SELECT_ROW = "SELECT item_id, mid_price, mid_yesterday, frozen, version, updated_at"
             + " FROM rb_state";
     private static final int CHUNK = 500;
+    private static final long DAY_MS = 24L * 60L * 60L * 1000L;
 
     /** What a trade transaction did. {@code row} is the item's row after it, or as found when refused. */
     public record TradeOutcome(Status status, StateRow row, long logId) {
@@ -62,8 +64,8 @@ public final class BazaarDatabase {
     private final ConfigurationSection config;
     private final Logger logger;
 
-    private Type type;
-    private HikariDataSource pool;
+    private Database database;
+    private DataSource pool;
     private TxRunner db;
 
     public BazaarDatabase(File dataFolder, ConfigurationSection storageConfig, Logger logger) {
@@ -73,49 +75,19 @@ public final class BazaarDatabase {
     }
 
     public void init() throws SQLException {
-        String rawType = config.getString("type", "SQLITE").toUpperCase();
-        this.type = "MYSQL".equals(rawType) ? Type.MYSQL : Type.SQLITE;
-
-        HikariConfig hikari = new HikariConfig();
-        hikari.setPoolName("RoyalBazaar");
-
-        if (type == Type.MYSQL) {
-            ConfigurationSection my = config.getConfigurationSection("mysql");
-            String host = my.getString("host", "localhost");
-            int port = my.getInt("port", 3306);
-            String database = my.getString("database", "royalbazaar");
-            String props = my.getString("properties", "useSSL=false");
-            registerDriver("com.mysql.cj.jdbc.Driver");
-            hikari.setJdbcUrl("jdbc:mysql://" + host + ":" + port + "/" + database + "?" + props);
-            hikari.setDriverClassName("com.mysql.cj.jdbc.Driver");
-            hikari.setUsername(my.getString("username", "root"));
-            hikari.setPassword(my.getString("password", ""));
-            hikari.setMaximumPoolSize(Math.max(1, my.getInt("pool-size", 10)));
-        } else {
-            if (!dataFolder.exists() && !dataFolder.mkdirs()) {
-                logger.warning("Could not create plugin data folder: " + dataFolder);
-            }
-            File file = new File(dataFolder, config.getString("sqlite-file", "bazaar.db"));
-            registerDriver("org.sqlite.JDBC");
-            hikari.setJdbcUrl("jdbc:sqlite:" + file.getAbsolutePath());
-            hikari.setDriverClassName("org.sqlite.JDBC");
-            hikari.setMaximumPoolSize(SqliteSettings.POOL_SIZE);
-            // driver properties, not connectionInitSql (see SqliteSettings)
-            hikari.setDataSourceProperties(SqliteSettings.properties());
-        }
-
-        this.pool = new HikariDataSource(hikari);
+        this.database = Database.open(DatabaseSettings.from(config).poolName("RoyalBazaar").sqliteFile("bazaar.db")
+                .mysqlDatabase("royalbazaar").sqlitePoolSize(SQLITE_CONNECTIONS).build(), dataFolder, logger);
+        this.pool = database.dataSource();
+        this.db = database.tx();
         try {
-            this.db = new TxRunner(pool, TRANSACTION_ATTEMPTS);
             migrate();
-            if (type == Type.SQLITE) {
+            if (!isMysql()) {
                 compact();
             }
         } catch (SQLException | RuntimeException e) {
-            pool.close();
+            database.close();
             throw e;
         }
-        logger.info("Connected to " + type + " storage.");
     }
 
     // SQLite keeps the pages that pruned history and trades free, so the file never shrinks by itself: after a
@@ -145,16 +117,9 @@ public final class BazaarDatabase {
         }
     }
 
-    private void registerDriver(String driverClass) {
-        try {
-            Class.forName(driverClass, true, getClass().getClassLoader());
-        } catch (ClassNotFoundException e) {
-            logger.log(Level.WARNING, "JDBC driver not found on classpath: " + driverClass, e);
-        }
-    }
-
-    public Type type() {
-        return type;
+    /** On MySQL several servers can share the database. */
+    public boolean isMysql() {
+        return db.dialect() == Dialect.MYSQL;
     }
 
     public DataSource dataSource() {
@@ -162,14 +127,21 @@ public final class BazaarDatabase {
     }
 
     public void close() {
-        if (pool != null && !pool.isClosed()) {
-            pool.close();
+        if (database != null) {
+            database.close();
         }
     }
 
     /** A lease on this database, for the job only one server may run (reversion and snapshots). */
     public Lease lease(String serverId) {
         return new Lease(db, "rb", serverId);
+    }
+
+    /** Reports another running server that uses the same server id, as a copied server folder does. */
+    public DuplicateServerCheck duplicateServerCheck(String serverId) throws SQLException {
+        DuplicateServerCheck check = new DuplicateServerCheck(db, "rb", serverId, logger);
+        check.createTable();
+        return check;
     }
 
     public static VersionPoller.Query<String> versionQuery() {
@@ -366,21 +338,21 @@ public final class BazaarDatabase {
             throws SQLException {
         long now = System.currentTimeMillis();
         return db.inTransaction(tx -> {
-            StateRow row = lockedRow(tx, curve.id());
+            StateRow row = lockedRow(tx, curve.stateId());
             if (row == null) {
                 return new TradeOutcome(TradeOutcome.Status.MISSING, null, 0);
             }
             if (row.frozen()) {
                 return new TradeOutcome(TradeOutcome.Status.FROZEN, row, 0);
             }
-            double fresh = curve.clamp(row.mid());
+            double fresh = curve.clamp(curve.fromStored(row.mid()));
             if (Math.abs(fresh - quotedMid) > tolerance(curve, quotedMid)) {
                 return new TradeOutcome(TradeOutcome.Status.PRICE_MOVED, row, 0);
             }
             double after = side == TradeSide.BUY
                     ? PricingEngine.midAfterBuy(curve, fresh, qty)
                     : PricingEngine.midAfterSell(curve, fresh, qty);
-            StateRow written = writeMid(tx, row, after, now);
+            StateRow written = writeMid(tx, row, curve.toStored(after), now);
             long logId = log(tx, player, curve.id(), side, qty, after, total, now);
             return new TradeOutcome(TradeOutcome.Status.OK, written, logId);
         });
@@ -397,15 +369,15 @@ public final class BazaarDatabase {
     public StateRow undo(Curve curve, TradeSide side, long qty, long logId) throws SQLException {
         long now = System.currentTimeMillis();
         return db.inTransaction(tx -> {
-            StateRow row = lockedRow(tx, curve.id());
+            StateRow row = lockedRow(tx, curve.stateId());
             if (row == null) {
                 return null;
             }
-            double fresh = curve.clamp(row.mid());
+            double fresh = curve.clamp(curve.fromStored(row.mid()));
             double back = side == TradeSide.BUY
                     ? PricingEngine.midAfterSell(curve, fresh, qty)
                     : PricingEngine.midAfterBuy(curve, fresh, qty);
-            StateRow written = writeMid(tx, row, back, now);
+            StateRow written = writeMid(tx, row, curve.toStored(back), now);
             try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM rb_transactions WHERE id = ?")) {
                 ps.setLong(1, logId);
                 ps.executeUpdate();
@@ -465,7 +437,7 @@ public final class BazaarDatabase {
         return db.inTransaction(tx -> {
             List<PendingReturn> out = new ArrayList<>();
             List<Long> ids = new ArrayList<>();
-            String lock = type == Type.MYSQL ? " FOR UPDATE" : "";
+            String lock = db.dialect().forUpdate();
             try (PreparedStatement ps = tx.connection().prepareStatement(
                     "SELECT id, item_id, stack FROM rb_returns WHERE player = ? ORDER BY id" + lock)) {
                 ps.setString(1, player.toString());
@@ -567,7 +539,7 @@ public final class BazaarDatabase {
      * then prunes history and the trade log older than {@code pruneBefore} (0 keeps everything). Returns
      * whether it wrote one.
      */
-    public boolean snapshotIfDue(Collection<String> ids, long now, long intervalMs, long pruneBefore)
+    public boolean snapshotIfDue(Collection<String> ids, long now, long intervalMs)
             throws SQLException {
         if (ids.isEmpty()) {
             return false;
@@ -596,20 +568,51 @@ public final class BazaarDatabase {
                 }
                 ps.executeBatch();
             }
-            if (pruneBefore > 0) {
-                try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM rb_history WHERE ts < ?")) {
-                    ps.setLong(1, pruneBefore);
-                    ps.executeUpdate();
-                }
-                // the trade log only feeds the 24h volume; idx_rb_tx_ts keeps this a range delete
-                try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM rb_transactions WHERE ts < ?")) {
-                    ps.setLong(1, pruneBefore);
-                    ps.executeUpdate();
-                }
-            }
             return null;
         });
         return true;
+    }
+
+    /**
+     * Deletes snapshots and logged trades from before {@code before}, until {@code stop} says otherwise; what is
+     * left then goes next time.
+     */
+    public void prune(long before, BooleanSupplier stop) throws SQLException {
+        prune("rb_history", before, stop);
+        // the trade log only feeds the 24h volume; idx_rb_tx_ts keeps this a range delete
+        prune("rb_transactions", before, stop);
+    }
+
+    // A day at a time, oldest first, each in its own transaction: after history-retention-days is lowered there
+    // can be millions of rows to go, and trades wait while one transaction deletes.
+    private void prune(String table, long before, BooleanSupplier stop) throws SQLException {
+        long oldest;
+        try (Connection c = pool.getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT MIN(ts) FROM " + table)) {
+            oldest = rs.next() ? rs.getLong(1) : 0;
+            if (rs.wasNull()) {
+                return;
+            }
+        }
+        while (oldest < before && !stop.getAsBoolean()) {
+            long until = Math.min(before, oldest + DAY_MS);
+            Long next = db.inTransaction(tx -> {
+                try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM " + table + " WHERE ts < ?")) {
+                    ps.setLong(1, until);
+                    ps.executeUpdate();
+                }
+                // skips days without rows
+                try (Statement st = tx.connection().createStatement();
+                     ResultSet rs = st.executeQuery("SELECT MIN(ts) FROM " + table)) {
+                    long ts = rs.next() ? rs.getLong(1) : 0;
+                    return rs.wasNull() ? null : ts;
+                }
+            });
+            if (next == null) {
+                return;
+            }
+            oldest = next;
+        }
     }
 
     /**
@@ -716,6 +719,84 @@ public final class BazaarDatabase {
                 while (rs.next()) {
                     long[] totals = out.computeIfAbsent(rs.getString(1), k -> new long[2]);
                     totals[rs.getInt(2) == 0 ? 0 : 1] += rs.getLong(3);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** What players traded of one item: units and coins each way. */
+    public record Flow(long bought, double paidByPlayers, long sold, double paidToPlayers) {
+
+        public static final Flow NONE = new Flow(0, 0, 0, 0);
+
+        /** Coins the item brought into the economy; negative when it took more out. */
+        public double net() {
+            return paidToPlayers - paidByPlayers;
+        }
+
+        public Flow plus(Flow other) {
+            return new Flow(bought + other.bought, paidByPlayers + other.paidByPlayers, sold + other.sold,
+                    paidToPlayers + other.paidToPlayers);
+        }
+    }
+
+    /** {@link Flow} per item over every server since {@code sinceTs}. */
+    public Map<String, Flow> flowSince(long sinceTs) throws SQLException {
+        Map<String, Flow> out = new HashMap<>();
+        String sql = "SELECT item_id, side, SUM(quantity), SUM(total) FROM rb_transactions WHERE ts >= ?"
+                + " GROUP BY item_id, side";
+        try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setLong(1, sinceTs);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Flow side = rs.getInt(2) == 0 ? new Flow(rs.getLong(3), rs.getDouble(4), 0, 0)
+                            : new Flow(0, 0, rs.getLong(3), rs.getDouble(4));
+                    out.merge(rs.getString(1), side, Flow::plus);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** One logged trade. */
+    public record LoggedTrade(long ts, String itemId, TradeSide side, long quantity, double total) {
+    }
+
+    /** A player's trades over every server, newest first, as far back as the trade log is kept. */
+    public List<LoggedTrade> history(UUID player, int limit, int offset) throws SQLException {
+        List<LoggedTrade> out = new ArrayList<>();
+        String sql = "SELECT ts, item_id, side, quantity, total FROM rb_transactions WHERE player = ?"
+                + " ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?";
+        try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, player.toString());
+            ps.setInt(2, limit);
+            ps.setInt(3, offset);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new LoggedTrade(rs.getLong(1), rs.getString(2),
+                            rs.getInt(3) == 0 ? TradeSide.BUY : TradeSide.SELL, rs.getLong(4), rs.getDouble(5)));
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Each item's average mid in each of the {@code steps} spans of {@code stepMs} from {@code sinceTs} on; 0 for
+     * a span without a snapshot.
+     */
+    public Map<String, double[]> priceSteps(long sinceTs, long stepMs, int steps) throws SQLException {
+        Map<String, double[]> out = new HashMap<>();
+        String divide = db.dialect() == Dialect.MYSQL ? " DIV " : " / ";
+        String sql = "SELECT item_id, (ts - " + sinceTs + ")" + divide + stepMs + " AS step, AVG(mid_price) FROM rb_history"
+                + byTimestamp() + " WHERE ts >= ? AND ts < ? GROUP BY item_id, step";
+        try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setLong(1, sinceTs);
+            ps.setLong(2, sinceTs + stepMs * steps);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.computeIfAbsent(rs.getString(1), id -> new double[steps])[rs.getInt(2)] = rs.getDouble(3);
                 }
             }
         }

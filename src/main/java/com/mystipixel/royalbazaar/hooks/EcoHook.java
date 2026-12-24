@@ -2,23 +2,21 @@ package com.mystipixel.royalbazaar.hooks;
 
 import com.willfp.eco.core.items.Items;
 import com.willfp.eco.core.items.TestableItem;
+import com.mystipixel.royalcommon.hooks.RoyalItemsCheck;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.meta.ArmorMeta;
-import org.bukkit.inventory.meta.BlockStateMeta;
-import org.bukkit.inventory.meta.Damageable;
-import org.bukkit.inventory.meta.EnchantmentStorageMeta;
-import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.inventory.meta.MusicInstrumentMeta;
 import org.bukkit.persistence.PersistentDataContainer;
 
+import java.util.List;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.UnaryOperator;
 
 /**
  * Item resolution. A bazaar id is an eco lookup key ({@code minecraft:diamond},
@@ -31,10 +29,15 @@ public final class EcoHook {
     private final Map<String, Optional<ItemStack>> componentItems = new ConcurrentHashMap<>();
     private final Map<String, Optional<Material>> vanillaMaterials = new ConcurrentHashMap<>();
     private volatile Set<String> ignoredDataNamespaces = Set.of();
-    // RoyalItems' dressing of a plain vanilla stack; identity when RoyalItems is absent
-    private final UnaryOperator<ItemStack> dress = new RoyalItemsBridge();
+    // whether a stack is the plain vanilla item, also as RoyalItems dresses it
+    private final RoyalItemsCheck items;
 
     public EcoHook() {
+        this(new RoyalItemsCheck());
+    }
+
+    EcoHook(RoyalItemsCheck items) {
+        this.items = items;
         this.present = Bukkit.getPluginManager().isPluginEnabled("eco");
     }
 
@@ -45,6 +48,7 @@ public final class EcoHook {
     /** Data namespaces that never make a stack non-plain (trading.ignored-data-namespaces). */
     public void setIgnoredDataNamespaces(Set<String> namespaces) {
         this.ignoredDataNamespaces = Set.copyOf(namespaces);
+        items.ignoreDataFrom(namespaces);
     }
 
     /** A fresh display stack for the id, or null if unknown. */
@@ -79,6 +83,20 @@ public final class EcoHook {
         return null;
     }
 
+    /**
+     * The stack a buyer is handed: {@link #resolve}, dressed as RoyalItems would, so it merges with the stacks
+     * players already hold.
+     */
+    public ItemStack create(String id, int amount) {
+        ItemStack stack = resolve(id, amount);
+        if (stack == null || id.contains("[") || vanillaMaterial(id) == null) {
+            return stack;
+        }
+        ItemStack dressed = items.dress(stack);
+        dressed.setAmount(amount);      // the buyer pays for this many, whatever the dressing did
+        return dressed;
+    }
+
     /** Vanilla ids match by material (plain stacks only), custom ids by eco. */
     public boolean matches(String id, ItemStack stack) {
         if (stack == null || stack.getType().isAir()) {
@@ -90,7 +108,7 @@ public final class EcoHook {
         }
         Material vanilla = vanillaMaterial(id);
         if (vanilla != null) {
-            if (stack.getType() != vanilla || !(isPlain(stack, ignoredDataNamespaces) || isDressed(stack))) {
+            if (stack.getType() != vanilla || !items.isPlain(withoutInstrument(stack))) {
                 return false;
             }
             // A custom eco item can sit on the same material (e.g. enchanted_wheat on WHEAT);
@@ -116,48 +134,16 @@ public final class EcoHook {
         return false;
     }
 
-    // exactly RoyalItems' dressing of the plain material and nothing else: a renamed or enchanted stack isn't
-    private boolean isDressed(ItemStack stack) {
-        try {
-            ItemStack dressed = dress.apply(new ItemStack(stack.getType()));
-            return dressed != null && dressed.hasItemMeta() && withoutIgnoredData(stack).isSimilar(dressed);
-        } catch (RuntimeException | LinkageError e) {
-            return false;
+    // Goats drop horns of eight kinds, and one listing buys them all.
+    private static ItemStack withoutInstrument(ItemStack stack) {
+        if (!stack.hasItemMeta() || !(stack.getItemMeta() instanceof MusicInstrumentMeta horn)
+                || horn.getInstrument() == null) {
+            return stack;
         }
-    }
-
-    // a vanilla listing prices the plain item, so sell must never take an enchanted, damaged,
-    // renamed or plugin-tagged stack at that price
-    static boolean isPlain(ItemStack stack, Set<String> ignoredDataNamespaces) {
-        if (!stack.hasItemMeta()) {
-            return true;
-        }
-        ItemMeta meta = stack.getItemMeta();
-        if (meta.hasDisplayName() || meta.hasItemName() || meta.hasLore() || meta.hasEnchants()
-                || meta.hasCustomModelData()
-                || hasForeignData(meta.getPersistentDataContainer().getKeys(), ignoredDataNamespaces)) {
-            return false;
-        }
-        if (meta instanceof Damageable damageable && damageable.hasDamage()) {
-            return false;
-        }
-        if (meta instanceof EnchantmentStorageMeta storage && storage.hasStoredEnchants()) {
-            return false;
-        }
-        if (meta instanceof ArmorMeta armor && armor.hasTrim()) {
-            return false;
-        }
-        return !(meta instanceof BlockStateMeta blockState && blockState.hasBlockState());
-    }
-
-    // Tags that only annotate a stack (an anti-dupe ownership mark) leave the item what it is.
-    static boolean hasForeignData(Set<NamespacedKey> keys, Set<String> ignoredDataNamespaces) {
-        for (NamespacedKey key : keys) {
-            if (!ignoredDataNamespaces.contains(key.getNamespace())) {
-                return true;
-            }
-        }
-        return false;
+        ItemStack copy = stack.clone();
+        horn.setInstrument(null);
+        copy.setItemMeta(horn);
+        return copy;
     }
 
     // the stack as compared with a listing: a copy without ignored data, or the stack itself
@@ -179,9 +165,16 @@ public final class EcoHook {
     }
 
     public int countHeld(Player player, String id) {
+        return countHeld(player, id, 0);
+    }
+
+    /** Counts from storage slot {@code from} on; 9 leaves the hotbar out. */
+    public int countHeld(Player player, String id, int from) {
+        ItemStack[] slots = player.getInventory().getStorageContents();
+        List<ItemStack> storage = Arrays.asList(slots).subList(Math.min(from, slots.length), slots.length);
         if (id.contains("[")) {
             int total = 0;
-            for (ItemStack stack : player.getInventory().getStorageContents()) {
+            for (ItemStack stack : storage) {
                 if (matches(id, stack)) {
                     total += stack.getAmount();
                 }
@@ -194,7 +187,7 @@ public final class EcoHook {
             return 0;
         }
         int total = 0;
-        for (ItemStack stack : player.getInventory().getStorageContents()) {
+        for (ItemStack stack : storage) {
             if (stack == null || stack.getType().isAir()) {
                 continue;
             }

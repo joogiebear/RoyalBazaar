@@ -1,6 +1,7 @@
 package com.mystipixel.royalbazaar.gui;
 
 import com.mystipixel.royalbazaar.config.CategoryConfig;
+import com.mystipixel.royalbazaar.data.BazaarDatabase;
 import com.mystipixel.royalbazaar.gui.menu.ItemSpec;
 import com.mystipixel.royalbazaar.gui.menu.MenuEffect;
 import com.mystipixel.royalbazaar.gui.menu.MenuManager;
@@ -14,7 +15,9 @@ import com.mystipixel.royalbazaar.message.MessageManager;
 import com.mystipixel.royalbazaar.service.BazaarService;
 import com.mystipixel.royalbazaar.util.ItemNames;
 import com.mystipixel.royalbazaar.util.Text;
+import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
+import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -26,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -35,6 +39,9 @@ import java.util.UUID;
  */
 public final class GuiManager {
 
+    // enough to look back over without reading a busy player's whole month
+    private static final int HISTORY_LENGTH = 200;
+
     private final MenuManager menus;
     private final MarketManager market;
     private final BazaarService service;
@@ -42,10 +49,14 @@ public final class GuiManager {
     private final ItemNames itemNames;
     private final MessageManager messages;
 
+    private boolean closed;
     private final Map<UUID, OpenView> views = new HashMap<>();
 
-    // players being re-rendered by refresh(), so it doesn't replay the menu's open sound
-    private final Set<UUID> refreshing = new HashSet<>();
+    /** How a menu that is already open is drawn again. */
+    private enum Redraw { AFTER_ACTION, LIVE }
+
+    // players whose open menu is being drawn again: painted into the same window, without its open sound
+    private final Map<UUID, Redraw> refreshing = new HashMap<>();
     // Menus re-render after every trade. Keyed by the source text, so a reload that renames a category
     // or item simply misses; main thread only.
     private final Map<String, ItemSpec> railIcons = new HashMap<>();
@@ -59,6 +70,11 @@ public final class GuiManager {
         this.market = market;
         this.service = service;
         this.eco = eco;
+    }
+
+    /** Opens nothing from now on. For onDisable: without the click listener a menu is a free chest. */
+    public void close() {
+        closed = true;
     }
 
     public OpenView viewOf(Player player) {
@@ -127,9 +143,7 @@ public final class GuiManager {
         placeCategoryRail(tmpl, inv, view, null);
         paginateItems(tmpl, inv, view, player, hits);
 
-        player.openInventory(inv);
-        playOpen(player, tmpl);
-        views.put(player.getUniqueId(), view);
+        show(player, tmpl, inv, view);
     }
 
     public void openCategory(Player player, String categoryId, int page) {
@@ -154,14 +168,34 @@ public final class GuiManager {
             paginateItems(tmpl, inv, view, player, market.itemsIn(cat.id()));
         }
 
-        player.openInventory(inv);
-        playOpen(player, tmpl);
+        show(player, tmpl, inv, view);
+    }
+
+    private void show(Player player, MenuTemplate tmpl, Inventory built, OpenView view) {
+        if (closed) {
+            return;
+        }
+        Redraw redraw = refreshing.get(player.getUniqueId());
+        // a live update keeps the old title: a new one means a new window, which moves the cursor
+        OpenView before = views.get(player.getUniqueId());
+        boolean sameMenu = before != null && before.menuId().equals(view.menuId());
+        if (redraw == null || !sameMenu || !BazaarMenuHolder.repaint(player.getOpenInventory().getTopInventory(), built,
+                redraw == Redraw.AFTER_ACTION)) {
+            player.openInventory(built);
+        }
+        if (!BazaarMenuHolder.isMenu(player.getOpenInventory().getTopInventory())) {
+            forget(player);     // another plugin refused the menu
+            return;
+        }
+        if (redraw == null) {
+            playOpen(player, tmpl);
+        }
         views.put(player.getUniqueId(), view);
     }
 
     private void playOpen(Player player, MenuTemplate tmpl) {
         MenuTemplate.SoundSpec spec = tmpl == null ? null : tmpl.sound("open");
-        if (spec == null || refreshing.contains(player.getUniqueId())) {
+        if (spec == null) {
             return;
         }
         try {
@@ -195,9 +229,7 @@ public final class GuiManager {
         placeArrows(tmpl, inv, view);
         paginateItems(tmpl, inv, view, player, items);
 
-        player.openInventory(inv);
-        playOpen(player, tmpl);
-        views.put(player.getUniqueId(), view);
+        show(player, tmpl, inv, view);
     }
 
     /** Instant-buy menu for one item: fixed quantities, "fill my inventory" and a custom amount. */
@@ -222,9 +254,92 @@ public final class GuiManager {
         tmpl.applyFiller(inv);
         placeFixedSlots(tmpl, inv, view, ph);
 
-        player.openInventory(inv);
-        playOpen(player, tmpl);
-        views.put(player.getUniqueId(), view);
+        show(player, tmpl, inv, view);
+    }
+
+    /**
+     * The screen that lists what a sell-all would sell, for {@code ids} (all of them, or a category's or
+     * group's). Back leads to the group or category given. False when there is nothing to sell.
+     */
+    public boolean openSellAll(Player player, String scopeName, List<String> ids, String categoryId, String groupId,
+                               int page) {
+        MenuTemplate tmpl = menus.get("bazaar_sell_all");
+        List<MarketItem> scope = ids.stream().map(market::get).filter(Objects::nonNull).toList();
+        List<BazaarService.SellAllLine> plan = service.sellAllPlan(player, scope);
+        if (plan.isEmpty()) {
+            return false;
+        }
+        OpenView view = new OpenView("bazaar_sell_all", categoryId, groupId, null);
+        view.setPage(Math.max(1, page));
+        Map<String, Long> shown = new LinkedHashMap<>();
+        plan.forEach(line -> shown.put(line.item().id(), (long) line.amount()));
+        view.setSellAll(new OpenView.SellAllScope(scopeName, ids, shown));
+
+        Map<String, String> ph = new HashMap<>();
+        ph.put("rbazaar_sell_all_scope", scopeName);
+        ph.put("rbazaar_sell_all_types", String.valueOf(plan.size()));
+        ph.put("rbazaar_sell_all_units", String.format("%,d", plan.stream().mapToLong(BazaarService.SellAllLine::amount).sum()));
+        ph.put("rbazaar_sell_all_total", service.formatTotal(plan.stream().mapToDouble(BazaarService.SellAllLine::value).sum()));
+        Inventory inv = BazaarMenuHolder.create(tmpl.size(), Text.color(applyMap(tmpl.title(), ph)));
+        tmpl.applyFiller(inv);
+        placeFixedSlots(tmpl, inv, view, ph);
+        placeArrows(tmpl, inv, view);
+        MenuTemplate.Content content = tmpl.content();
+        if (content != null) {
+            paginate(tmpl, inv, view, plan.size(), index -> -1, (index, slot) -> {
+                BazaarService.SellAllLine line = plan.get(index);
+                Map<String, String> item = service.placeholders(line.item(), player);
+                // the hotbar may be left out, so not what the player holds in all
+                item.put("rbazaar_held_amount", String.valueOf(line.amount()));
+                item.put("rbazaar_sell_value_all", service.formatTotal(line.value()));
+                inv.setItem(slot, content.template().build(eco, item, content.lore()));
+            });
+        }
+        show(player, tmpl, inv, view);
+        return true;
+    }
+
+    /** Reads the player's newest trades, then opens them unless the player has opened something else since. */
+    public void openHistory(Player player) {
+        OpenView from = viewOf(player);
+        service.history(player.getUniqueId(), HISTORY_LENGTH, 0).whenComplete((trades, failure) -> {
+            if (failure != null) {
+                messages.send(player, "history.failed", "&cCould not read your trades. Please try again.");
+                return;
+            }
+            boolean nothingElse = from == null ? player.getOpenInventory().getType() == InventoryType.CRAFTING
+                    || player.getOpenInventory().getType() == InventoryType.CREATIVE : viewOf(player) != null;
+            if (player.isOnline() && !player.isDead() && nothingElse) {
+                openHistory(player, trades, 1);
+            }
+        });
+    }
+
+    void openHistory(Player player, List<BazaarDatabase.LoggedTrade> trades, int page) {
+        MenuTemplate tmpl = menus.get("bazaar_history");
+        OpenView view = new OpenView("bazaar_history", null, null);
+        view.setPage(Math.max(1, page));
+        view.setHistory(trades);
+        Inventory inv = BazaarMenuHolder.create(tmpl.size(), Text.color(tmpl.title()));
+        tmpl.applyFiller(inv);
+        placeFixedSlots(tmpl, inv, view, Map.of());
+        placeArrows(tmpl, inv, view);
+        MenuTemplate.Content content = tmpl.content();
+        if (content != null) {
+            paginate(tmpl, inv, view, trades.size(), index -> -1, (index, slot) -> {
+                BazaarDatabase.LoggedTrade trade = trades.get(index);
+                Map<String, String> ph = Map.of(
+                        "rbazaar_item", trade.itemId(),
+                        "rbazaar_item_display", service.displayName(trade.itemId()),
+                        "rbazaar_history_side", service.sideName(trade.side()),
+                        "rbazaar_history_amount", String.format("%,d", trade.quantity()),
+                        "rbazaar_history_total", service.formatTotal(trade.total()),
+                        "rbazaar_history_ago", service.ago(trade.ts()));
+                inv.setItem(slot, content.template().build(eco, ph, content.lore()));
+                view.bind(slot, resolveEffects(content.leftClick(), ph), resolveEffects(content.rightClick(), ph));
+            });
+        }
+        show(player, tmpl, inv, view);
     }
 
     public void openProduct(Player player, String itemId) {
@@ -240,9 +355,7 @@ public final class GuiManager {
         tmpl.applyFiller(inv);
         placeFixedSlots(tmpl, inv, view, ph);
 
-        player.openInventory(inv);
-        playOpen(player, tmpl);
-        views.put(player.getUniqueId(), view);
+        show(player, tmpl, inv, view);
     }
 
     /**
@@ -270,9 +383,7 @@ public final class GuiManager {
             renderTrendRun(inv, view, player, content, slots.subList(2 * per, 3 * per), byVolume());
         }
 
-        player.openInventory(inv);
-        playOpen(player, tmpl);
-        views.put(player.getUniqueId(), view);
+        show(player, tmpl, inv, view);
     }
 
     private void renderTrendRun(Inventory inv, OpenView view, Player player, MenuTemplate.Content content,
@@ -318,13 +429,40 @@ public final class GuiManager {
         return item.midYesterday() <= 0 ? 0.0 : (item.mid() - item.midYesterday()) / item.midYesterday();
     }
 
+    /** The group, category or default menu a view belongs under. */
+    public void openParent(Player player, OpenView view) {
+        if (view.categoryId() == null) {
+            openDefault(player);
+        } else if (view.groupId() != null) {
+            openGroup(player, view.categoryId(), view.groupId(), 1);
+        } else {
+            openCategory(player, view.categoryId(), 1);
+        }
+    }
+
     /** Re-render whatever the player has open, e.g. after a trade moves prices. */
     public void refresh(Player player) {
+        redraw(player, Redraw.AFTER_ACTION);
+    }
+
+    /** Brings the prices on every open product, buy and sell-all menu up to date. */
+    public void refreshPrices() {
+        for (Map.Entry<UUID, OpenView> open : List.copyOf(views.entrySet())) {
+            Player player = Bukkit.getPlayer(open.getKey());
+            if (player != null && !BazaarMenuHolder.isMenu(player.getOpenInventory().getTopInventory())) {
+                forget(player);     // never open a menu over whatever they have open instead
+            } else if (player != null && (open.getValue().itemId() != null || open.getValue().sellAll() != null)) {
+                redraw(player, Redraw.LIVE);
+            }
+        }
+    }
+
+    private void redraw(Player player, Redraw how) {
         OpenView v = views.get(player.getUniqueId());
         if (v == null) {
             return;
         }
-        refreshing.add(player.getUniqueId());
+        refreshing.put(player.getUniqueId(), how);
         try {
             switch (v.menuId()) {
                 case "bazaar_category" -> openCategory(player, v.categoryId(), v.page());
@@ -333,6 +471,12 @@ public final class GuiManager {
                 case "bazaar_buy" -> openBuy(player, v.itemId());
                 case "bazaar_search" -> openSearch(player, v.query(), v.page());
                 case "bazaar_trends" -> openTrends(player);
+                case "bazaar_history" -> openHistory(player, v.history(), v.page());
+                case "bazaar_sell_all" -> {
+                    if (!openSellAll(player, v.sellAll().name(), v.sellAll().ids(), v.categoryId(), v.groupId(), v.page())) {
+                        openParent(player, v);
+                    }
+                }
                 default -> openDefault(player);
             }
         } finally {

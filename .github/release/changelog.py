@@ -4,6 +4,8 @@
 Usage: changelog.py <version> [<git-range>]
 Prints Markdown to stdout.
 """
+import pathlib
+import pathlib
 import subprocess
 import sys
 import re
@@ -60,6 +62,20 @@ try:
 except Exception:  # no tz database (e.g. Windows without tzdata)
     date = datetime.date.today().isoformat()
 out = [f"## {version} - {date}", ""]
+
+# Notes written by hand for this version replace the list of commits.
+written = pathlib.Path(__file__).with_name("notes") / f"{version}.md"
+if written.is_file():
+    print("\n".join(out) + "\n" + written.read_text(encoding="utf-8"))
+    sys.exit()
+
+
+# Notes written by hand for this version replace the list of commits.
+written = pathlib.Path(__file__).with_name("notes") / f"{version}.md"
+if written.is_file():
+    print("\n".join(out) + "\n" + written.read_text(encoding="utf-8"))
+    sys.exit()
+
 has_entries = False
 for key, title in GROUPS:
     if buckets[key]:

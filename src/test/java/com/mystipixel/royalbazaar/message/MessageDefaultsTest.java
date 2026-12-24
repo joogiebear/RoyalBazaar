@@ -117,7 +117,7 @@ class MessageDefaultsTest {
             YamlConfiguration menu = load("/gui/" + m.group(1));
             assertEquals(menu.getString("title"), unescape(m.group(2)), m.group(1) + " title fallback");
         }
-        assertEquals(5, found, "menus loaded by MenuManager");
+        assertEquals(7, found, "menus loaded by MenuManager");
     }
 
     // runs the placeholder and refusal code so fallbacks built at runtime are covered too
@@ -137,6 +137,7 @@ class MessageDefaultsTest {
         MarketManager market = mock(MarketManager.class);
         VaultHook vault = mock(VaultHook.class);
         when(vault.formatPrice(anyDouble())).thenReturn("1.00");
+        when(vault.formatTotal(anyDouble())).thenReturn("1.00");
         BazaarService service = new BazaarService(market, mock(BazaarDatabase.class), mock(DbExecutor.class),
                 mock(PriceRefresher.class), vault, mock(EcoHook.class), mock(EconGuardHook.class),
                 mock(PluginConfig.class), messages, Logger.getLogger("test"));

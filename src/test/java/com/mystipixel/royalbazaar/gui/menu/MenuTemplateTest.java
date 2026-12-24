@@ -30,7 +30,7 @@ class MenuTemplateTest {
         EcoHook previous = MenuTemplate.EcoHookHolder.get();
         MenuTemplate.EcoHookHolder.set(eco);
         try {
-            return MenuTemplate.load(file.toFile(), "Product", 4);
+            return MenuTemplate.load(org.bukkit.configuration.file.YamlConfiguration.loadConfiguration(file.toFile()), "Product", 4);
         } finally {
             MenuTemplate.EcoHookHolder.set(previous);
         }

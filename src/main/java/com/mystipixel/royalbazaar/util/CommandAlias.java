@@ -22,11 +22,29 @@ public final class CommandAlias extends Command {
     private static final long LATE_CHECK_TICKS = 200;
 
     private final PluginCommand target;
+    // set once the map holds this label: from then on the alias also reports the target's name
+    private volatile boolean registered;
 
     private CommandAlias(String label, PluginCommand target) {
         super(label, target.getDescription(), "/" + label, List.of());
         setPermission(target.getPermission());
         this.target = target;
+    }
+
+    /**
+     * Once registered, the target's name as well, so code that resolves a typed word through the command map
+     * and compares names (RoyalSkyblock's gamemode and npc-only gates) sees {@code /shop} as {@code /bazaar}.
+     * Not reported while the map registers the alias, or it would also map the target's name to it.
+     */
+    @Override
+    public @NotNull List<String> getAliases() {
+        List<String> own = super.getAliases();
+        if (!registered) {
+            return own;
+        }
+        List<String> all = new java.util.ArrayList<>(own);
+        all.add(target.getName());
+        return all;
     }
 
     @Override
@@ -56,7 +74,9 @@ public final class CommandAlias extends Command {
             }
             Command previous = map.getCommand(label);
             CommandAlias alias = new CommandAlias(label, target);
-            if (!map.register(label, prefix, alias)) {
+            boolean won = map.register(label, prefix, alias);
+            alias.registered = true; // also when only /prefix:label reaches it
+            if (!won) {
                 plugin.getLogger().warning("Command alias /" + label + " is taken by another command; only /"
                         + prefix + ":" + label + " opens this one.");
             } else if (previous != null) {

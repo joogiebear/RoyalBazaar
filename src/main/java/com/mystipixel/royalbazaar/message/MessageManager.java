@@ -1,10 +1,10 @@
 package com.mystipixel.royalbazaar.message;
 
+import com.mystipixel.royalbazaar.config.YamlFiles;
 import com.mystipixel.royalbazaar.util.Text;
 import net.kyori.adventure.text.Component;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.file.FileConfiguration;
-import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.File;
@@ -14,22 +14,26 @@ import java.util.Map;
 /** Loads {@code messages.yml}. Every key has an inline fallback, so the file is optional. */
 public final class MessageManager {
 
+    private static final String FILE = "messages.yml";
+
     private final JavaPlugin plugin;
+    private final YamlFiles files;
     private FileConfiguration messages;
 
-    public MessageManager(JavaPlugin plugin) {
+    public MessageManager(JavaPlugin plugin, YamlFiles files) {
         this.plugin = plugin;
+        this.files = files;
         saveDefault();
         reload();
     }
 
     public void reload() {
-        this.messages = YamlConfiguration.loadConfiguration(new File(plugin.getDataFolder(), "messages.yml"));
+        this.messages = files.read(FILE);
     }
 
     private void saveDefault() {
-        if (!new File(plugin.getDataFolder(), "messages.yml").exists()) {
-            plugin.saveResource("messages.yml", false);
+        if (!new File(plugin.getDataFolder(), FILE).exists()) {
+            plugin.saveResource(FILE, false);
         }
     }
 

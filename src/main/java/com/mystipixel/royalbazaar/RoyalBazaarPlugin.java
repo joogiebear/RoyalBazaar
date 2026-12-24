@@ -2,6 +2,8 @@ package com.mystipixel.royalbazaar;
 
 import com.mystipixel.royalbazaar.api.BazaarMarket;
 import com.mystipixel.royalbazaar.api.BazaarApi;
+import com.mystipixel.royalbazaar.api.BazaarPreTradeEvent;
+import com.mystipixel.royalbazaar.api.BazaarTradeEvent;
 import com.mystipixel.royalbazaar.command.BazaarCommand;
 import com.mystipixel.royalbazaar.config.PluginConfig;
 import com.mystipixel.royalbazaar.data.BazaarDatabase;
@@ -14,21 +16,28 @@ import com.mystipixel.royalbazaar.gui.menu.MenuManager;
 import com.mystipixel.royalbazaar.gui.menu.MenuTemplate;
 import com.mystipixel.royalbazaar.hooks.BazaarPlaceholderExpansion;
 import com.mystipixel.royalbazaar.hooks.EconGuardHook;
+import com.mystipixel.royalbazaar.hooks.LibreforgeTriggers;
 import com.mystipixel.royalbazaar.hooks.EcoHook;
 import com.mystipixel.royalbazaar.hooks.EcoShopHook;
-import com.mystipixel.royalbazaar.hooks.RoyalMayorsBridge;
+import com.mystipixel.royalbazaar.hooks.SkyblockGate;
 import com.mystipixel.royalbazaar.hooks.VaultHook;
+import com.mystipixel.royalbazaar.market.Curve;
 import com.mystipixel.royalbazaar.market.MarketItem;
 import com.mystipixel.royalbazaar.market.MarketManager;
+import com.mystipixel.royalbazaar.market.Sparkline;
+import com.mystipixel.royalbazaar.market.TradeSide;
 import com.mystipixel.royalbazaar.service.BazaarMarketService;
 import com.mystipixel.royalbazaar.service.BazaarService;
 import com.mystipixel.royalbazaar.service.ReturnsListener;
-import com.mystipixel.royalbazaar.service.MainQueue;
 import com.mystipixel.royalbazaar.service.MarketEngine;
 import com.mystipixel.royalbazaar.service.PriceRefresher;
 import com.mystipixel.royalbazaar.util.ItemNames;
+import com.mystipixel.royalcommon.config.BadYamlException;
+import com.mystipixel.royalcommon.hooks.MayorsModifiers;
 import com.mystipixel.royalcommon.storage.DbExecutor;
+import com.mystipixel.royalcommon.storage.MainQueue;
 import com.mystipixel.royalcommon.storage.ServerId;
+import com.mystipixel.royalcommon.util.Startup;
 import net.milkbowl.vault.economy.Economy;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -48,19 +57,25 @@ import com.mystipixel.royalbazaar.util.CommandAlias;
 import org.bukkit.entity.Player;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
-import java.util.logging.Level;
 
 public final class RoyalBazaarPlugin extends JavaPlugin {
 
     // identifies the plugin, not the server, so it isn't configurable
     private static final int BSTATS_PLUGIN_ID = 32734;
+    private static final String MAYORS_SPREAD_KEY = "bazaar_spread";
+    private static final int GRAPH_STEPS = 24;
+    private static final long GRAPH_STEP_MS = 60L * 60L * 1000L;
+    private static final String MAYORS_TAX_KEY = "bazaar_tax";
 
     private PluginConfig config;
     private com.mystipixel.royalbazaar.message.MessageManager messages;
     private VaultHook vault;
     private EcoHook eco;
     private EcoShopHook ecoShop;
+    private LibreforgeTriggers triggers;
     private EconGuardHook guard;
     private MarketManager market;
     private BazaarDatabase database;
@@ -72,21 +87,29 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
 
     private BukkitTask tickTask;
     private BukkitTask historyTask;
+    private BukkitTask menuTask;
     private BazaarPlaceholderExpansion placeholderExpansion;
     private boolean fullyEnabled;
 
     private MainQueue mainQueue;
     private DbExecutor db;
+    // the market engine's own, so its long reads of the history never hold up a trade
+    private DbExecutor engineDb;
     private PriceRefresher prices;
     private MarketEngine engine;
     private String serverId;
 
     @Override
     public void onEnable() {
-        this.config = new PluginConfig(this);
+        try {
+            this.config = new PluginConfig(this);
+        } catch (BadYamlException e) {
+            Startup.fail(this, "Could not read the config", e);
+            return;
+        }
         new com.mystipixel.royalbazaar.config.ConfigValidator(this, config).validate();
-        this.messages = new com.mystipixel.royalbazaar.message.MessageManager(this);
-        this.vault = new VaultHook();
+        this.messages = new com.mystipixel.royalbazaar.message.MessageManager(this, config.files());
+        this.vault = new VaultHook(this);
 
         this.eco = new EcoHook();
         eco.setIgnoredDataNamespaces(config.ignoredDataNamespaces());
@@ -94,21 +117,25 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         if (eco.isPresent()) {
             getLogger().info("eco detected: custom item ids (ecoitem:...) enabled.");
         }
-        this.guard = new EconGuardHook();
+        this.guard = new EconGuardHook(getLogger());
         if (guard.isPresent()) {
-            getLogger().info("EconGuard detected: trades are reported to it"
-                    + (guard.hasVeto()
-                    ? "; flagged players are refused when EconGuard's enforcement.block-flagged-trades is on."
-                    : "; this EconGuard predates the pre-trade veto, so nothing is blocked."));
+            getLogger().info("EconGuard detected: trades are reported to it; flagged players are refused when"
+                    + " EconGuard's enforcement.block-flagged-trades is on.");
         }
 
-        if (RoyalMayorsBridge.installed()) {
+        if (PluginConfig.mayorsInstalled()) {
             getLogger().info("RoyalMayors detected: mayor perks can lower a player's spread to "
                     + config.minSpreadMultiplier() + " of the configured one (trading.min-spread-multiplier).");
         }
 
         this.ecoShop = new EcoShopHook(getDataFolder().getParentFile(), getLogger());
+        // before the economy wait: eco plugins read configs that use the triggers soon after startup
+        this.triggers = new LibreforgeTriggers(getLogger());
+        getServer().getPluginManager().registerEvents(triggers, this);
+        triggers.registerIfEnabled(getServer().getPluginManager().getPlugin(LibreforgeTriggers.LIBREFORGE));
+
         this.market = new MarketManager(getLogger());
+        market.setSellTax(config.sellTax());
         market.load(config.loadCategories(), config.emaAlpha(), ecoShop);
 
         this.database = new BazaarDatabase(getDataFolder(), config.storageSection(), getLogger());
@@ -119,13 +146,12 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
             database.seed(market.curves());
             market.apply(database.rows(market.ids()));
         } catch (Exception e) {
-            getLogger().log(Level.SEVERE, "Failed to initialise storage, disabling RoyalBazaar.", e);
-            getServer().getPluginManager().disablePlugin(this);
+            Startup.fail(this, "Could not open the storage", e);
             return;
         }
 
         // the economy provider is a separate plugin and may register after we enable, so wait for it
-        if (vault.setup()) {
+        if (vault.isReady()) {
             finishEnable();
         } else {
             getLogger().warning("No Vault economy provider found yet. RoyalBazaar is waiting for one to"
@@ -145,14 +171,30 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
 
         this.mainQueue = MainQueue.bukkit(this);
         this.db = new DbExecutor(getName(), mainQueue, getLogger());
+        this.engineDb = new DbExecutor(getName() + "-Engine", mainQueue, getLogger());
         this.prices = new PriceRefresher(market, database, db);
         this.engine = new MarketEngine(database, engineSettings(), getLogger(),
                 rows -> mainQueue.execute(() -> prices.acceptAll(rows)),
                 stats -> mainQueue.execute(() -> applyStats(stats)));
-        RoyalMayorsBridge mayors = new RoyalMayorsBridge(getLogger());
+        MayorsModifiers mayors = new MayorsModifiers(getLogger());
         this.service = new BazaarService(market, database, db, prices, vault, eco, guard, config, messages, getLogger(),
-                player -> mayors.multiplier(player, RoyalMayorsBridge.SPREAD_KEY));
-        this.menus = new MenuManager(this);
+                player -> mayors.multiplier(player, MAYORS_SPREAD_KEY));
+        service.gate((player, side, itemId) -> {
+            BazaarPreTradeEvent event = new BazaarPreTradeEvent(player, side == TradeSide.BUY, itemId);
+            getServer().getPluginManager().callEvent(event);
+            return !event.isCancelled();
+        });
+        service.taxModifier(player -> mayors.multiplier(player, MAYORS_TAX_KEY));
+        service.slowReads(engineDb);
+        service.onTrade((player, side, itemId, amount, total) -> {
+            getServer().getPluginManager().callEvent(
+                    new BazaarTradeEvent(player, side == TradeSide.BUY, itemId, amount, total));
+            triggers.fire(player, side, itemId, eco.resolve(itemId, 1), amount, total);
+        });
+        SkyblockGate skyblockGate = new SkyblockGate(getLogger());
+        getServer().getPluginManager().registerEvents(skyblockGate, this);
+        skyblockGate.registerIfEnabled(getServer().getPluginManager().getPlugin(SkyblockGate.SKYBLOCK));
+        this.menus = new MenuManager(this, config.files());
         itemNames.reload(new File(getDataFolder(), "lang"), getLogger());
         this.gui = new GuiManager(menus, market, service, eco, itemNames, messages);
 
@@ -172,12 +214,12 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         if (getCommand("bazaar") != null) {
             getCommand("bazaar").setExecutor(command);
             getCommand("bazaar").setTabCompleter(command);
-            CommandAlias.registerAll(this, getCommand("bazaar"), getConfig().getStringList("command-aliases"));
+            CommandAlias.registerAll(this, getCommand("bazaar"), config.yaml().getStringList("command-aliases"));
         }
 
         scheduleTasks();
         // registered last, once trading works; Bukkit drops it again when the plugin disables
-        getServer().getServicesManager().register(BazaarApi.class, new BazaarApi(service), this, ServicePriority.Normal);
+        getServer().getServicesManager().register(BazaarApi.class, new BazaarApi(service, messages), this, ServicePriority.Normal);
         getServer().getServicesManager().register(BazaarMarket.class, admin, this, ServicePriority.Normal);
 
         if (getServer().getPluginManager().isPluginEnabled("PlaceholderAPI")) {
@@ -188,7 +230,7 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
 
         refreshStats();
         setupMetrics();
-        getLogger().info("RoyalBazaar enabled" + (database.type() == BazaarDatabase.Type.MYSQL
+        getLogger().info("RoyalBazaar enabled" + (database.isMysql()
                 ? " as server '" + serverId + "'." : "."));
     }
 
@@ -197,19 +239,32 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
                 config.historyRetentionDays());
     }
 
-    // 7-day stats and the 24h baseline as the engine-lease holder last stored them, and 24h volume: queried on
-    // the database thread, applied on the main thread
+    // 7-day stats and the 24h baseline as the engine-lease holder last stored them, and 24h volume. Read on the
+    // engine's thread, since adding up a day of trades would hold up the trades themselves
     private void refreshStats() {
-        db.submit("read history stats", () -> database.stats()).thenAcceptAsync(this::applyStats, mainQueue);
-        prices.refreshVolume();
+        engineDb.submit("read history stats", () -> database.stats()).thenAcceptAsync(this::applyStats, mainQueue);
+        if (menus.mention("%rbazaar_sparkline_24h%")) {
+            long since = System.currentTimeMillis() - GRAPH_STEPS * GRAPH_STEP_MS;
+            engineDb.submit("read price graphs", () -> database.priceSteps(since, GRAPH_STEP_MS, GRAPH_STEPS))
+                    .thenAcceptAsync(this::applyGraphs, mainQueue);
+        }
+        prices.refreshVolume(engineDb);
+    }
+
+    private void applyGraphs(Map<String, double[]> graphs) {
+        for (MarketItem item : market.all()) {
+            double[] steps = graphs.get(item.curve().stateId());
+            item.setDayGraph(steps == null ? "" : Sparkline.of(steps));
+        }
     }
 
     private void applyStats(Map<String, double[]> stats) {
         for (MarketItem item : market.all()) {
-            double[] row = stats.get(item.id());
+            Curve curve = item.curve();
+            double[] row = stats.get(curve.stateId());
             if (row != null) {
-                item.setWeekStats(row[0], row[1], row[2]);
-                item.setMidYesterday(row[3]);
+                item.setWeekStats(curve.fromStored(row[0]), curve.fromStored(row[1]), curve.fromStored(row[2]));
+                item.setMidYesterday(curve.fromStored(row[3]));
             }
         }
     }
@@ -218,7 +273,7 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         if (fullyEnabled) {
             return;
         }
-        if (vault.setup()) {
+        if (vault.isReady()) {
             finishEnable();
         } else {
             getLogger().severe("Still no Vault economy provider after waiting. Install an economy plugin"
@@ -229,7 +284,7 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
     private final class EconomyWaiter implements Listener {
         @EventHandler
         public void onServiceRegister(ServiceRegisterEvent event) {
-            if (!fullyEnabled && event.getProvider().getService() == Economy.class && vault.setup()) {
+            if (!fullyEnabled && event.getProvider().getService() == Economy.class && vault.isReady()) {
                 getLogger().info("Vault economy provider detected. Finishing RoyalBazaar startup.");
                 finishEnable();
             }
@@ -240,6 +295,9 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
     public void onDisable() {
         if (textInput != null) {
             textInput.shutdown();
+        }
+        if (gui != null) {
+            gui.close();
         }
         cancelTasks();
         // menu icons are real item stacks; without our click listener an open menu is a free chest
@@ -260,9 +318,19 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         if (engine != null) {
             engine.stop();
         }
+        if (engineDb != null) {
+            engineDb.shutdown(Duration.ofSeconds(5));
+        }
         // trades already started finish: refunds, payouts and their database steps
         if (db != null) {
-            mainQueue.finish(db, Duration.ofSeconds(10));
+            if (service != null) {
+                service.finishStorageTakes(mainQueue::drain, Duration.ofSeconds(5));
+            }
+            mainQueue.finish(db, config.shutdownWait(database.isMysql()));
+            if (service != null) {
+                service.stopped();
+                mainQueue.drain();
+            }
         }
         if (database != null) {
             database.close();
@@ -277,11 +345,16 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         long history = config.historyIntervalTicks();
         this.historyTask = getServer().getScheduler().runTaskTimer(this, this::refreshStats, history, history);
 
+        long menus = config.menuRefreshTicks();
+        if (menus > 0) {
+            this.menuTask = getServer().getScheduler().runTaskTimer(this, gui::refreshPrices, menus, menus);
+        }
+
         engine.update(engineSettings());
-        engine.start(this, db, serverId);
+        engine.start(this, engineDb, serverId);
         prices.stop();
         long refresh = config.refreshTicks();
-        if (database.type() == BazaarDatabase.Type.MYSQL && refresh > 0) {
+        if (database.isMysql() && refresh > 0) {
             prices.start(this, refresh);
         }
     }
@@ -293,35 +366,51 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         if (historyTask != null) {
             historyTask.cancel();
         }
+        if (menuTask != null) {
+            menuTask.cancel();
+            menuTask = null;
+        }
     }
 
     public com.mystipixel.royalbazaar.message.MessageManager messages() {
         return messages;
     }
 
-    /** Reload config, categories and menus. Storage-backend changes still need a restart. */
-    public void reloadEverything() {
-        config.reload();
+    /**
+     * Reload config, categories and menus. Storage-backend changes still need a restart. Returns what is wrong
+     * with each file that could not be read; the version from before stays in use for those.
+     */
+    public List<String> reloadEverything() {
+        List<String> problems = new ArrayList<>();
+        config.files().takeProblems();
+        String configProblem = config.reload();
+        if (configProblem != null) {
+            problems.add(configProblem);
+        }
         messages.reload();
         eco.setIgnoredDataNamespaces(config.ignoredDataNamespaces());
         this.ecoShop = new EcoShopHook(getDataFolder().getParentFile(), getLogger());
         // surviving items keep their cached state until their rows are read again just below
+        market.setSellTax(config.sellTax());
         market.load(config.loadCategories(), config.emaAlpha(), ecoShop);
         prices.reloadAll();
         menus.reload();
         itemNames.reload(new File(getDataFolder(), "lang"), getLogger());
         scheduleTasks();
         refreshStats();
+        problems.addAll(config.files().takeProblems());
+        return problems;
     }
+
     // opt out globally in plugins/bStats/config.yml
     private void setupMetrics() {
         Metrics metrics = new Metrics(this, BSTATS_PLUGIN_ID);
         metrics.addCustomChart(new SimplePie("storage_backend",
-                () -> getConfig().getString("storage.type", "SQLITE").toUpperCase(Locale.ROOT)));
+                () -> config.yaml().getString("storage.type", "SQLITE").toUpperCase(Locale.ROOT)));
         metrics.addCustomChart(new SimplePie("categories_configured",
                 () -> String.valueOf(market == null ? 0 : market.categories().size())));
         metrics.addCustomChart(new SimplePie("default_category_set",
-                () -> String.valueOf(!getConfig().getString("default-category", "").isBlank())));
+                () -> String.valueOf(!config.yaml().getString("default-category", "").isBlank())));
     }
 
 }

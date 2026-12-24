@@ -67,6 +67,20 @@
             <version>2026.28</version>
             <scope>provided</scope>
         </dependency>
+        <!-- For the bazaar_buy and bazaar_sell triggers; only LibreforgeTriggers may use it. -->
+        <dependency>
+            <groupId>com.willfp</groupId>
+            <artifactId>libreforge</artifactId>
+            <version>2026.51</version>
+            <classifier>all</classifier>
+            <scope>provided</scope>
+            <exclusions>
+                <exclusion>
+                    <groupId>*</groupId>
+                    <artifactId>*</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
         <!-- JDBC + pooling are loaded at runtime by Paper's library loader (see plugin.yml `libraries`),
              so they are only needed here for compilation. -->
         <dependency>
@@ -107,7 +121,7 @@
         <dependency>
             <groupId>com.github.joogiebear</groupId>
             <artifactId>royal-common</artifactId>
-            <version>2026.42.0</version>
+            <version>2026.52.0</version>
         </dependency>
         <dependency>
             <groupId>org.bstats</groupId>

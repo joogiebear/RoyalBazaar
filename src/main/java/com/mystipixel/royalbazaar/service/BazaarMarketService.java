@@ -2,6 +2,7 @@ package com.mystipixel.royalbazaar.service;
 
 import com.mystipixel.royalbazaar.api.BazaarMarket;
 import com.mystipixel.royalbazaar.config.CategoryConfig;
+import com.mystipixel.royalbazaar.data.BazaarDatabase;
 import com.mystipixel.royalbazaar.gui.GuiManager;
 import com.mystipixel.royalbazaar.gui.menu.ItemSpec;
 import com.mystipixel.royalbazaar.hooks.EcoHook;
@@ -19,9 +20,15 @@ import org.bukkit.inventory.ItemStack;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
+import java.util.function.LongConsumer;
+import java.util.function.LongFunction;
 
 /**
  * The {@link BazaarMarket} API, and the admin tools behind {@code /bazaar admin} and {@code /bazaar reload}
@@ -31,6 +38,7 @@ import java.util.concurrent.CompletableFuture;
 public final class BazaarMarketService implements BazaarMarket {
 
     public static final String PERMISSION = "royalbazaar.admin";
+    private static final int FLOW_ITEMS = 10;
     public static final String USE = "royalbazaar.use";
 
     private final MessageManager messages;
@@ -38,10 +46,10 @@ public final class BazaarMarketService implements BazaarMarket {
     private final BazaarService service;
     private final GuiManager gui;
     private final EcoHook eco;
-    private final Runnable reload;
+    private final Supplier<List<String>> reload;
 
     public BazaarMarketService(MessageManager messages, MarketManager market, BazaarService service, GuiManager gui,
-                              EcoHook eco, Runnable reload) {
+                              EcoHook eco, Supplier<List<String>> reload) {
         this.messages = messages;
         this.market = market;
         this.service = service;
@@ -143,9 +151,43 @@ public final class BazaarMarketService implements BazaarMarket {
                 scope.add(item);
             }
         }
-        return service.sellAll(player, scope).thenApply(result -> new SellAll(result.distinctItems(),
-                result.units(), result.proceeds(), result.blocked() + result.retry(),
-                result.refusal() == null ? null : result.refusal().message()));
+        return service.sellAll(player, scope).thenApply(BazaarMarketService::sellAll);
+    }
+
+    @Override
+    public String idOf(ItemStack stack) {
+        return service.listingOf(stack);
+    }
+
+    @Override
+    public CompletableFuture<Trade> sellFrom(Player player, String id, long amount,
+                                             LongFunction<CompletableFuture<Boolean>> take, LongConsumer giveBack) {
+        if (take == null || giveBack == null) {
+            throw new IllegalArgumentException("take and giveBack are required");
+        }
+        if (!mayTrade(player)) {
+            return CompletableFuture.completedFuture(refused());
+        }
+        return service.sellFrom(player, id, amount, take, giveBack).thenApply(BazaarMarketService::trade);
+    }
+
+    @Override
+    public CompletableFuture<SellAll> sellAllFrom(Player player, Map<String, Long> amounts,
+                                                  BiFunction<String, Long, CompletableFuture<Boolean>> take,
+                                                  BiConsumer<String, Long> giveBack) {
+        if (amounts == null || take == null || giveBack == null) {
+            throw new IllegalArgumentException("amounts, take and giveBack are required");
+        }
+        if (!mayTrade(player)) {
+            return CompletableFuture.completedFuture(new SellAll(0, 0, 0, 0, refused().message()));
+        }
+        return service.sellAllFrom(player, amounts, take, giveBack).thenApply(BazaarMarketService::sellAll);
+    }
+
+    private static SellAll sellAll(BazaarService.SellAllResult result) {
+        return new SellAll(result.distinctItems(), result.units(), result.proceeds(),
+                result.blocked() + result.retry(),
+                result.refusal() == null ? null : result.refusal().message(), result.skippedIds());
     }
 
     private static boolean mayTrade(Player player) {
@@ -228,12 +270,64 @@ public final class BazaarMarketService implements BazaarMarket {
         });
     }
 
+    /**
+     * {@code /bazaar admin flow}: how many coins the bazaar created and removed in the last 24 hours, for one
+     * item or, with a null id, in all and for the items that created the most.
+     */
+    public void flow(CommandSender sender, String id) {
+        MarketItem item = id == null ? null : item(sender, id);
+        if (id == null ? !allowed(sender) : item == null) {
+            return;
+        }
+        service.flowSince(System.currentTimeMillis() - 24L * 60 * 60 * 1000).whenComplete((flow, failure) -> {
+            if (failure != null) {
+                messages.send(sender, "admin-flow-failed", "&cCould not read the trades. The console says why.");
+                return;
+            }
+            if (item != null) {
+                flowItem(sender, item.id(), flow.getOrDefault(item.id(), BazaarDatabase.Flow.NONE));
+                return;
+            }
+            messages.send(sender, "admin-flow-total",
+                    "&eLast 24 hours: &7players sold &f{sold} &7for &f{paid}&7 and bought &f{bought} &7for &f{charged}&7. Coins created: &e{net}",
+                    flowValues("", flow.values().stream().reduce(BazaarDatabase.Flow.NONE, BazaarDatabase.Flow::plus)));
+            flow.entrySet().stream()
+                    .filter(entry -> entry.getValue().net() > 0)
+                    .sorted(Comparator.comparingDouble(entry -> -entry.getValue().net()))
+                    .limit(FLOW_ITEMS)
+                    .forEach(entry -> flowItem(sender, entry.getKey(), entry.getValue()));
+        });
+    }
+
+    private void flowItem(CommandSender sender, String id, BazaarDatabase.Flow flow) {
+        messages.send(sender, "admin-flow-item",
+                "&f{item}&7: sold &f{sold} &7for &f{paid}&7, bought &f{bought} &7for &f{charged}&7, coins created &e{net}",
+                flowValues(id, flow));
+    }
+
+    private static Map<String, String> flowValues(String id, BazaarDatabase.Flow flow) {
+        return Map.of(
+                "item", id,
+                "sold", String.format("%,d", flow.sold()),
+                "paid", fmt(flow.paidToPlayers()),
+                "bought", String.format("%,d", flow.bought()),
+                "charged", fmt(flow.paidByPlayers()),
+                "net", (flow.net() > 0 ? "+" : "") + fmt(flow.net()));
+    }
+
     @Override
     public boolean reload(CommandSender sender) {
         if (!allowed(sender)) {
             return false;
         }
-        reload.run();
+        List<String> problems = reload.get();
+        for (String problem : problems) {
+            messages.send(sender, "reload-failed", "&cNot reloaded: {problem}. The version from before stays in use.",
+                    Map.of("problem", problem));
+        }
+        if (!problems.isEmpty()) {
+            return false;
+        }
         messages.send(sender, "reloaded", "&aRoyalBazaar reloaded.");
         return true;
     }

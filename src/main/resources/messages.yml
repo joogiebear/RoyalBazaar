@@ -5,6 +5,8 @@ prefix: ""
 players-only: "Only players can open the bazaar."
 no-permission: "&cNo permission."
 reloaded: "&aRoyalBazaar reloaded."
+# instead of reloaded, once for each file with a mistake in it. {problem} names the file and line
+reload-failed: "&cNot reloaded: {problem}. The version from before stays in use."
 price-usage: "&cUsage: /bazaar price <item>"
 unknown-item: "&cUnknown item: {item}"
 # /bazaar <name> when no category has that id or alias
@@ -21,7 +23,7 @@ no-categories: "&cThe bazaar has no categories configured."
 unknown-category: "&cUnknown category: {category}"
 
 # /bazaar admin. {old} and {new} are mid prices.
-admin-usage: "&cUsage: /bazaar admin <set|freeze|unfreeze|reset> <item> [mid]"
+admin-usage: "&cUsage: /bazaar admin <set|freeze|unfreeze|reset|flow|history> <item|player> [mid|page]"
 admin-set-usage: "&cUsage: /bazaar admin set <item> <mid>"
 admin-mid-positive: "&cThe mid must be a positive number."
 admin-set: "&aSet &f{item}&a mid: &e{old} &7-> &e{new}"
@@ -30,6 +32,10 @@ admin-set-clamped: "&aSet &f{item}&a mid: &e{old} &7-> &e{new} &7(clamped to thi
 admin-reset: "&aReset &f{item}&a to its base price: &e{old} &7-> &e{new}"
 admin-freeze: "&eFroze &f{item}&e on every server: trades refused, price held until you unfreeze it."
 admin-unfreeze: "&aUnfroze &f{item}&a: trading and reversion resumed."
+# /bazaar admin flow [item]. {sold} and {bought} are units, {paid} and {charged} coins, {net} coins created
+admin-flow-total: "&eLast 24 hours: &7players sold &f{sold} &7for &f{paid}&7 and bought &f{bought} &7for &f{charged}&7. Coins created: &e{net}"
+admin-flow-item: "&f{item}&7: sold &f{sold} &7for &f{paid}&7, bought &f{bought} &7for &f{charged}&7, coins created &e{net}"
+admin-flow-failed: "&cCould not read the trades. The console says why."
 # admin command on an item a reload just listed, before its price row is written
 admin-missing: "&cThe change to {item} was not saved. Try again in a moment."
 
@@ -59,10 +65,14 @@ trade:
     not-enough-space: "Not enough inventory space."
     inventory-full: "Inventory full."
     payment-failed: "Payment failed."
+    # a sale too small for an economy without decimals to pay anything for
+    worth-nothing: "That is worth less than one coin. Sell more at once."
     payment-failed-returned: "Payment failed. Your items have been returned."
     # the database step failed after the money or items were taken; they are handed back
     failed-refunded: "The trade didn't go through. Your money has been returned."
     failed-returned: "The trade didn't go through. Your items have been returned."
+    # selling from another plugin's storage (sacks) that no longer holds the items
+    storage-changed: "Those items are no longer there. Please try again."
     # a second click while the first trade is still being saved
     busy: "Your last trade is still going through."
     # another server traded the item between your quote and your trade
@@ -86,6 +96,22 @@ sell-all:
   scope-group: "this group"
   scope-inventory: "your inventory"
   players-only: "Only players can sell to the bazaar."
+
+# /bazaar history and /bazaar admin history <player> [page]
+history:
+  bought: "&aBought"
+  sold: "&eSold"
+  minutes-ago: "{n}m ago"
+  hours-ago: "{n}h ago"
+  days-ago: "{n}d ago"
+  failed: "&cCould not read your trades. Please try again."
+  # the admin command
+  header: "&eTrades by {player}, page {page}:"
+  line: "&7{ago}: {side} &f{amount} {item} &7for &e${total}"
+  more: "&7More: /bazaar admin history {player} {page}"
+  none: "&7No trades by {player} on page {page}."
+  unknown-player: "&cNo player called {player} has been here."
+  admin-failed: "&cCould not read the trades. The console says why."
 
 # %rbazaar_trade_mode% in the menus, one per trade_mode
 trade-mode:

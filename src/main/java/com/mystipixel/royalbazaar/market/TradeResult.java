@@ -18,6 +18,8 @@ public record TradeResult(Status status, TradeSide side, String itemId, long fil
         BUSY,
         // the price moved more than half the spread between the quote and the trade (another server traded)
         PRICE_MOVED,
+        // another plugin cancelled the BazaarPreTradeEvent and tells the player why; the message is empty
+        CANCELLED,
         ERROR
     }
 

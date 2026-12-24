@@ -139,3 +139,14 @@ slots:
     column: 7
     left-click:
       - id: rbazaar_open_trends
+
+  - item: clock name:"&6Your Trades"
+    lore:
+      - "&7What you bought and sold"
+      - "&7on the bazaar."
+      - ""
+      - "&eClick to view"
+    row: 6
+    column: 9
+    left-click:
+      - id: rbazaar_open_history

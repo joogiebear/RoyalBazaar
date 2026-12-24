@@ -5,7 +5,9 @@ import com.mystipixel.royalbazaar.data.BazaarDatabase;
 import com.mystipixel.royalbazaar.hooks.*;
 import com.mystipixel.royalbazaar.market.*;
 import com.mystipixel.royalbazaar.message.MessageManager;
+import com.mystipixel.royalcommon.hooks.SkyblockSave;
 import com.mystipixel.royalcommon.storage.DbExecutor;
+import com.mystipixel.royalcommon.storage.MainQueue;
 import org.bukkit.Server;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
@@ -25,6 +27,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.UUID;
@@ -54,8 +57,9 @@ class BazaarServiceTest {
     private final ItemMeta customMetadata = mock(ItemMeta.class);
     private final MarketItem item = new MarketItem("ecoitem:test", "test", null, "Custom item",
             100, 0.05, 1000, 0.01, 1, 1000, TradeMode.BOTH);
-    private final MainQueue main = new MainQueue(task -> { });
+    private final MainQueue main = new MainQueue(task -> { }, LOG);
     private final Server server = mock(Server.class);
+    private final SkyblockSave saver = mock(SkyblockSave.class);
 
     @TempDir
     Path dir;
@@ -72,9 +76,18 @@ class BazaarServiceTest {
         database.seed(List.of(item.curve(), stoneBricks(TradeMode.BUY_ONLY).curve()));
         db = new DbExecutor("BazaarServiceTest", main, LOG);
         PriceRefresher prices = new PriceRefresher(market, database, db);
-        service = new BazaarService(market, database, db, prices, vault, eco, guard, config, messages, LOG);
+        service = new BazaarService(market, database, db, prices, vault, eco, guard, config, messages, LOG,
+                id -> 1.0, saver);
+        when(vault.charge(anyDouble())).thenAnswer(i -> i.getArgument(0));
+        when(vault.payout(anyDouble())).thenAnswer(i -> i.getArgument(0));
         when(messages.get(anyString(), anyString())).thenAnswer(i -> i.getArgument(1));
         when(market.get(item.id())).thenReturn(item);
+        doAnswer(i -> {
+            com.mystipixel.royalbazaar.market.StateRow row = i.getArgument(0);
+            MarketItem listed = market.get(row.id());
+            if (listed != null) listed.apply(row);
+            return null;
+        }).when(market).apply(any(com.mystipixel.royalbazaar.market.StateRow.class));
         when(player.getInventory()).thenReturn(inventory);
         UUID playerId = UUID.randomUUID();
         when(player.getUniqueId()).thenReturn(playerId);
@@ -217,6 +230,39 @@ class BazaarServiceTest {
     }
 
     @Test
+    void completedSaleSavesTheSellersInventory() {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        assertTrue(await(service.sell(player, item.id(), 8)).ok());
+        verify(saver).saveNowAsync(player.getUniqueId());
+    }
+
+    @Test
+    void refusedSaleDoesNotSave() {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(false);
+        assertFalse(await(service.sell(player, item.id(), 8)).ok());
+        verify(saver, never()).saveNowAsync(any());
+    }
+
+    @Test
+    void sellAllSavesAfterEachSale() {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        var result = await(service.sellAll(player, List.of(item)));
+        assertEquals(1, result.distinctItems());
+        verify(saver, times(1)).saveNowAsync(player.getUniqueId());
+        // a later single sale still saves on its own
+        storage.set(new ItemStack[] { stack(5, customMetadata), null, null });
+        assertTrue(await(service.sell(player, item.id(), 5)).ok());
+        verify(saver, times(2)).saveNowAsync(player.getUniqueId());
+    }
+
+    @Test
+    void sellAllThatSoldNothingDoesNotSave() {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(false);
+        assertTrue(await(service.sellAll(player, List.of(item))).soldNothing());
+        verify(saver, never()).saveNowAsync(any());
+    }
+
+    @Test
     void failedSellAllIsNotReportedAsSoldAndCanBeRetriedOnceProviderRecovers() throws SQLException {
         when(vault.deposit(eq(player), anyDouble())).thenReturn(false, true);
         var first = await(service.sellAll(player, List.of(item)));
@@ -246,7 +292,7 @@ class BazaarServiceTest {
         doReturn(100).when(eco).countHeld(player, item.id());
         assertEquals(TradeResult.Status.INSUFFICIENT_ITEMS,
                 await(service.sell(player, item.id(), 100)).status());
-        verifyNoInteractions(vault);
+        verify(vault, never()).deposit(any(), anyDouble());
         verify(inventory, never()).setStorageContents(any());
         assertNoSaleRecorded();
     }
@@ -285,9 +331,235 @@ class BazaarServiceTest {
         when(guard.allow(eq(player), eq(TradeSide.SELL), eq(item.id()), anyLong(), anyDouble()))
                 .thenReturn(false);
         assertEquals(TradeResult.Status.REJECTED_BY_GUARD, await(service.sell(player, item.id(), 8)).status());
-        verifyNoInteractions(vault);
+        verify(vault, never()).deposit(any(), anyDouble());
         verify(inventory, never()).setStorageContents(any());
         assertNoSaleRecorded();
+    }
+
+    @Test
+    void cancelledPreTradeRefusesSilentlyBeforeAnythingMoves() throws SQLException {
+        List<TradeSide> asked = new java.util.ArrayList<>();
+        service.gate((p, side, id) -> {
+            asked.add(side);
+            return false;
+        });
+        TradeResult sale = await(service.sell(player, item.id(), 8));
+        assertEquals(TradeResult.Status.CANCELLED, sale.status());
+        assertEquals("", sale.message(), "the plugin that cancelled explains");
+        assertEquals(14, heldCustom());
+        var all = await(service.sellAll(player, List.of(item)));
+        assertEquals(TradeResult.Status.CANCELLED, all.refusal().status());
+        assertEquals(List.of(TradeSide.SELL, TradeSide.SELL), asked);
+        verify(vault, never()).deposit(any(), anyDouble());
+        assertNoSaleRecorded();
+        // nothing was left holding the one-trade-at-a-time guard
+        service.gate(TradeGate.OPEN);
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        assertTrue(await(service.sell(player, item.id(), 8)).ok());
+    }
+
+    @Test
+    void cancelledPreTradeRefusesABuyWithoutCharging() {
+        readyToBuy(TradeMode.BOTH);
+        service.gate((p, side, id) -> side != TradeSide.BUY);
+        TradeResult result = await(service.buy(player, item.id(), 10));
+        assertEquals(TradeResult.Status.CANCELLED, result.status());
+        verify(vault, never()).withdraw(any(), anyDouble());
+    }
+
+    // -- selling from another plugin's storage
+
+    private final List<Long> taken = new java.util.ArrayList<>();
+    private final List<Long> returned = new java.util.ArrayList<>();
+
+    private java.util.function.LongFunction<CompletableFuture<Boolean>> storage(boolean removes) {
+        return n -> {
+            taken.add(n);
+            return CompletableFuture.completedFuture(removes);
+        };
+    }
+
+    @Test
+    void saleFromStorageTakesOncePaysAndLeavesTheInventoryAlone() throws SQLException {
+        ItemStack[] before = storage.get().clone();
+        double quote = PricingEngine.sellProceeds(item, 50);
+        when(vault.deposit(player, quote)).thenReturn(true);
+        TradeResult result = await(service.sellFrom(player, item.id(), 50, storage(true), returned::add));
+        assertTrue(result.ok());
+        assertEquals(50, result.filled());
+        assertEquals(quote, result.total());
+        assertEquals(List.of(50L), taken);
+        assertTrue(returned.isEmpty());
+        assertArrayEquals(before, storage.get(), "the inventory is not touched");
+        assertEquals(1, loggedTrades());
+        assertEquals(50, item.volume().sold24h());
+        verify(guard).observe(player, TradeSide.SELL, item.id(), 50, quote);
+    }
+
+    @Test
+    void storageThatCannotRemoveRefusesTheSaleWithNothingPaid() throws SQLException {
+        TradeResult result = await(service.sellFrom(player, item.id(), 50, storage(false), returned::add));
+        assertEquals(TradeResult.Status.INSUFFICIENT_ITEMS, result.status());
+        assertTrue(returned.isEmpty(), "nothing was removed, so nothing goes back");
+        verify(vault, never()).deposit(any(), anyDouble());
+        assertNoSaleRecorded();
+    }
+
+    @Test
+    void failedPaymentGivesTheItemsBackToStorageOnce() throws SQLException {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(false);
+        TradeResult result = await(service.sellFrom(player, item.id(), 50, storage(true), returned::add));
+        assertEquals(TradeResult.Status.ERROR, result.status());
+        assertEquals(List.of(50L), returned);
+        assertNoSaleRecorded();
+    }
+
+    @Test
+    void storageThatThrowsSellsNothingAndGivesNothingBack() throws SQLException {
+        TradeResult result = await(service.sellFrom(player, item.id(), 50,
+                n -> { throw new IllegalStateException("sack database down"); }, returned::add));
+        assertFalse(result.ok());
+        assertTrue(returned.isEmpty());
+        verify(vault, never()).deposit(any(), anyDouble());
+        assertNoSaleRecorded();
+        // the one-trade guard was released
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        assertTrue(await(service.sellFrom(player, item.id(), 5, storage(true), returned::add)).ok());
+    }
+
+    @Test
+    void storageAnsweringLaterFromItsOwnThreadStillSellsOnTheMainThread() {
+        when(vault.deposit(eq(player), anyDouble())).thenAnswer(i -> {
+            assertEquals("main", Thread.currentThread().getName());
+            return true;
+        });
+        String before = Thread.currentThread().getName();
+        Thread.currentThread().setName("main");
+        try {
+            TradeResult result = await(service.sellFrom(player, item.id(), 50, n -> CompletableFuture.supplyAsync(
+                    () -> true, CompletableFuture.delayedExecutor(30, java.util.concurrent.TimeUnit.MILLISECONDS)),
+                    returned::add));
+            assertTrue(result.ok());
+        } finally {
+            Thread.currentThread().setName(before);
+        }
+    }
+
+    @Test
+    void storageThatFailsLaterSellsNothing() throws SQLException {
+        TradeResult result = await(service.sellFrom(player, item.id(), 50,
+                n -> CompletableFuture.failedFuture(new IllegalStateException("rolled back")), returned::add));
+        assertEquals(TradeResult.Status.INSUFFICIENT_ITEMS, result.status());
+        assertTrue(returned.isEmpty());
+        assertNoSaleRecorded();
+    }
+
+    @Test
+    void storageThatNeverAnswersFreesThePlayerAndALateRemovalIsGivenBack() throws SQLException {
+        service.storageTimeout(Duration.ofMillis(50));
+        CompletableFuture<Boolean> removal = new CompletableFuture<>();
+        assertFalse(await(service.sellFrom(player, item.id(), 50, n -> removal, returned::add)).ok());
+        assertTrue(returned.isEmpty(), "nothing was removed yet");
+        assertNoSaleRecorded();
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        assertTrue(await(service.sell(player, item.id(), 1)).ok(), "the player can trade again");
+
+        removal.complete(true);
+        main.drain();
+        assertEquals(List.of(50L), returned);
+    }
+
+    @Test
+    void aSecondSaleWhileTheStorageIsBusyNeverAsksIt() {
+        CompletableFuture<Boolean> removal = new CompletableFuture<>();
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        var first = service.sellFrom(player, item.id(), 50, n -> removal, returned::add);
+        assertEquals(TradeResult.Status.BUSY,
+                await(service.sellFrom(player, item.id(), 50, storage(true), returned::add)).status());
+        assertTrue(taken.isEmpty());
+        removal.complete(true);
+        assertTrue(await(first).ok());
+    }
+
+    @Test
+    void refusedTradeAfterTheRemovalGivesTheItemsBackOnce() throws SQLException {
+        database.setFrozen(item.id(), true);   // frozen on another server, not known here yet
+        TradeResult result = await(service.sellFrom(player, item.id(), 50, storage(true), returned::add));
+        assertFalse(result.ok());
+        assertEquals(List.of(50L), returned);
+        verify(vault, never()).deposit(any(), anyDouble());
+        assertEquals(0, loggedTrades());
+    }
+
+    @Test
+    void aGiveBackThatThrowsDoesNotHoldThePlayer() {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(false, true);
+        assertFalse(await(service.sellFrom(player, item.id(), 50, storage(true),
+                n -> { throw new IllegalStateException("sacks gone"); })).ok());
+        assertTrue(await(service.sellFrom(player, item.id(), 5, storage(true), returned::add)).ok());
+    }
+
+    @Test
+    void shutdownWaitsForARemovalAndPaysForIt() throws SQLException {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        var sale = service.sellFrom(player, item.id(), 50, n -> CompletableFuture.supplyAsync(() -> true,
+                CompletableFuture.delayedExecutor(50, java.util.concurrent.TimeUnit.MILLISECONDS)), returned::add);
+        service.close();
+        service.finishStorageTakes(main::drain, Duration.ofSeconds(5));
+        main.finish(db, Duration.ofSeconds(5));
+        service.stopped();
+        assertTrue(sale.join().ok());
+        assertEquals(1, loggedTrades());
+        assertTrue(returned.isEmpty());
+    }
+
+    @Test
+    void aRemovalFinishedAfterShutdownIsGivenBack() throws SQLException {
+        CompletableFuture<Boolean> removal = new CompletableFuture<>();
+        var sale = service.sellFrom(player, item.id(), 50, n -> removal, returned::add);
+        service.close();
+        service.finishStorageTakes(main::drain, Duration.ofMillis(30));
+        main.finish(db, Duration.ofSeconds(5));
+        service.stopped();
+        assertFalse(sale.join().ok());
+        removal.complete(true);
+        assertEquals(List.of(50L), returned);
+        assertNoSaleRecorded();
+    }
+
+    @Test
+    void cancelledPreTradeNeverTouchesTheStorage() {
+        service.gate((p, side, id) -> false);
+        TradeResult result = await(service.sellFrom(player, item.id(), 50, storage(true), returned::add));
+        assertEquals(TradeResult.Status.CANCELLED, result.status());
+        assertTrue(taken.isEmpty());
+        var all = await(service.sellAllFrom(player, java.util.Map.of(item.id(), 50L), (id, n) -> {
+            taken.add(n);
+            return CompletableFuture.completedFuture(true);
+        }, (id, n) -> returned.add(n)));
+        assertEquals(TradeResult.Status.CANCELLED, all.refusal().status());
+        assertTrue(taken.isEmpty());
+    }
+
+    @Test
+    void storageRunSellsWhatItCanAndNamesTheRest() {
+        MarketItem buyOnly = stoneBricks(TradeMode.BUY_ONLY);
+        when(market.get(buyOnly.id())).thenReturn(buyOnly);
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        java.util.Map<String, Long> amounts = new java.util.LinkedHashMap<>();
+        amounts.put("unknown:thing", 10L);
+        amounts.put(buyOnly.id(), 10L);
+        amounts.put(item.id(), 30L);
+        List<String> takenIds = new java.util.ArrayList<>();
+        var result = await(service.sellAllFrom(player, amounts, (id, n) -> {
+            takenIds.add(id + "x" + n);
+            return CompletableFuture.completedFuture(true);
+        }, (id, n) -> returned.add(n)));
+        assertEquals(1, result.distinctItems());
+        assertEquals(30, result.units());
+        assertEquals(List.of(item.id() + "x30"), takenIds);
+        assertEquals(List.of("unknown:thing", buyOnly.id()), result.skippedIds());
+        assertTrue(returned.isEmpty());
     }
 
     @Test
@@ -302,7 +574,7 @@ class BazaarServiceTest {
     @Test
     void buyOfAnItemThatNoLongerResolvesIsRefusedNotThrown() {
         when(guard.allow(any(), any(), anyString(), anyLong(), anyDouble())).thenReturn(true);
-        when(eco.resolve(item.id(), 1)).thenReturn(null);
+        when(eco.create(item.id(), 1)).thenReturn(null);
         TradeResult result = await(service.buy(player, item.id(), 5));
         assertEquals(TradeResult.Status.DISABLED, result.status());
         verifyNoInteractions(vault);
@@ -324,6 +596,7 @@ class BazaarServiceTest {
         ItemStack prototype = mock(ItemStack.class);
         when(prototype.getMaxStackSize()).thenReturn(64);
         when(eco.resolve(eq(item.id()), anyInt())).thenReturn(prototype);
+        when(eco.create(eq(item.id()), anyInt())).thenReturn(prototype);
         when(guard.allow(eq(player), eq(TradeSide.BUY), eq(item.id()), anyLong(), anyDouble())).thenReturn(true);
         when(vault.has(eq(player), anyDouble())).thenReturn(true);
         when(vault.withdraw(eq(player), anyDouble())).thenReturn(true);
@@ -414,6 +687,86 @@ class BazaarServiceTest {
         assertEquals(10, buyOnly.mid());
     }
 
+    private void hotbar(int slots) {
+        when(eco.countHeld(eq(player), eq(item.id()), anyInt())).thenAnswer(i -> {
+            int count = 0;
+            ItemStack[] all = storage.get();
+            for (int slot = i.getArgument(2); slot < all.length; slot++) {
+                if (eco.matches(item.id(), all[slot])) count += all[slot].getAmount();
+            }
+            return count;
+        });
+        ItemStack[] all = new ItemStack[36];
+        all[0] = stack(slots, customMetadata);
+        all[20] = stack(7, customMetadata);
+        storage.set(all);
+    }
+
+    @Test
+    void sellAllCanLeaveTheHotbarAloneWhileASingleSaleDoesNot() {
+        when(config.sellAllSkipsHotbar()).thenReturn(true);
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        hotbar(30);
+        assertEquals(7, service.sellAllPlan(player, List.of(item)).getFirst().amount());
+        assertEquals(7, await(service.sellAll(player, List.of(item))).units());
+        assertEquals(30, storage.get()[0].getAmount());
+        assertNull(storage.get()[20]);
+        assertTrue(service.sellAllPlan(player, List.of(item)).isEmpty());
+        assertEquals(30, await(service.sell(player, item.id(), Long.MAX_VALUE)).filled());
+    }
+
+    @Test
+    void sellAllLeavesOutItemsMarkedInTheirCategory() {
+        item.setInSellAll(false);
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        assertTrue(service.sellAllPlan(player, List.of(item)).isEmpty());
+        assertTrue(await(service.sellAll(player, List.of(item))).soldNothing());
+        assertEquals(14, heldCustom());
+        assertTrue(await(service.sell(player, item.id(), 14)).ok(), "selling it on its own still works");
+    }
+
+    @Test
+    void aTaxedSalePaysAndQuotesTheTaxedPriceWithTheSellersPerk() {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        MarketItem taxed = org.mockito.Mockito.spy(item);
+        when(taxed.curve()).thenReturn(item.curve().withSellTax(0.2));
+        when(taxed.curveFor(1.0, 0.5)).thenReturn(item.curve().withSellTax(0.1));
+        when(market.get(item.id())).thenReturn(taxed);
+        service.taxModifier(id -> 0.5);
+        double untaxed = PricingEngine.sellProceeds(item, 14);
+        assertEquals(untaxed * 0.8, service.sellQuote(item.id(), 14), 1e-9, "no player, no perk");
+        TradeResult sold = await(service.sell(player, item.id(), 14));
+        assertEquals(untaxed * 0.9, sold.total(), 1e-9);
+        verify(vault).deposit(player, sold.total());
+    }
+
+    @Test
+    void theSellAllPlanPricesWhatWouldBePaid() {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        var line = service.sellAllPlan(player, List.of(item)).getFirst();
+        assertEquals(14, line.amount());
+        assertEquals(line.value(), await(service.sellAll(player, List.of(item))).proceeds(), 1e-9);
+    }
+
+    @Test
+    void aFinishedTradeIsAnnouncedOnceAndAListenerCannotBreakIt() {
+        List<String> heard = new ArrayList<>();
+        service.onTrade((who, side, id, amount, total) -> {
+            heard.add(side + " " + id + " " + amount);
+            throw new IllegalStateException("listener");
+        });
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        assertTrue(await(service.sell(player, item.id(), 14)).ok());
+        assertEquals(List.of("SELL " + item.id() + " 14"), heard);
+    }
+
+    @Test
+    void aRefusedTradeIsNotAnnounced() {
+        service.onTrade((who, side, id, amount, total) -> fail("announced"));
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(false);
+        assertFalse(await(service.sell(player, item.id(), 14)).ok());
+    }
+
     @Test
     void buyOnlyItemBuysNormally() throws SQLException {
         MarketItem buyable = readyToBuy(TradeMode.BUY_ONLY);
@@ -428,6 +781,7 @@ class BazaarServiceTest {
         verify(vault).withdraw(player, cost);
         verify(vault, never()).deposit(any(), anyDouble());
         verify(inventory).addItem(any(ItemStack[].class));
+        verify(saver).saveNowAsync(player.getUniqueId());
     }
 
     @Test
@@ -462,7 +816,7 @@ class BazaarServiceTest {
 
     private BazaarService withModifier(double modifier) {
         return new BazaarService(market, database, db, new PriceRefresher(market, database, db), vault, eco,
-                guard, config, messages, LOG, id -> modifier);
+                guard, config, messages, LOG, id -> modifier, saver);
     }
 
     @Test
@@ -643,7 +997,7 @@ class BazaarServiceTest {
             await(db.submit("wait for the returns", () -> null));
         }
         verify(inventory).addItem(kept);
-        verify(player).saveData();
+        verify(saver).saveNowAsync(player.getUniqueId());
     }
 
     @Test
@@ -705,6 +1059,7 @@ class BazaarServiceTest {
 
     @Test
     void menuPlaceholdersShowTheModeAndHideTheTurnedOffPrices() {
+        when(vault.formatTotal(anyDouble())).thenAnswer(i -> Double.toString(i.getArgument(0)));
         when(vault.formatPrice(anyDouble())).thenAnswer(i -> Double.toString(i.getArgument(0)));
         var both = service.placeholders(item, player);
         assertEquals("&aBuy and sell", both.get("rbazaar_trade_mode"));
@@ -728,6 +1083,7 @@ class BazaarServiceTest {
 
     @Test
     void groupBuyRangeLeavesOutSellOnlyItems() {
+        when(vault.formatTotal(anyDouble())).thenAnswer(i -> Double.toString(i.getArgument(0)));
         when(vault.formatPrice(anyDouble())).thenAnswer(i -> Double.toString(i.getArgument(0)));
         MarketItem sellOnly = new MarketItem("minecraft:rotten_flesh", "test", null, "",
                 1, 0.05, 1000, 0.01, 0.1, 10, TradeMode.SELL_ONLY);
@@ -740,5 +1096,54 @@ class BazaarServiceTest {
         assertEquals("-", onlySell.get("rbazaar_group_max_buy"));
         var mixed = service.groupPlaceholders(cat, group, List.of(sellOnly, buyOnly));
         assertEquals(Double.toString(PricingEngine.buyPrice(buyOnly)), mixed.get("rbazaar_group_min_buy"));
+    }
+
+    // a listing accepts plain and RoyalItems-dressed stacks alike, but delivered items merge with one kind only
+    @Test
+    void onlyStacksTheDeliveryMergesWithCountAsSpace() {
+        readyToBuy(TradeMode.BOTH);
+        ItemStack delivered = eco.create(item.id(), 1);
+        ItemStack mergeable = stack(10, customMetadata);
+        ItemStack accepted = stack(10, customMetadata);
+        when(delivered.isSimilar(mergeable)).thenReturn(true);
+        org.bukkit.Material type = mock(org.bukkit.Material.class);
+        when(accepted.getType()).thenReturn(type);
+        when(mergeable.getType()).thenReturn(type);
+        storage.set(new ItemStack[] { accepted, mergeable });
+        assertTrue(eco.matches(item.id(), accepted));
+        assertEquals(54, service.room(player, item.id()));
+        when(config.inventoryFullPolicy()).thenReturn("refund");
+        assertEquals(TradeResult.Status.INVENTORY_FULL, await(service.buy(player, item.id(), 55)).status());
+        verify(vault, never()).withdraw(any(), anyDouble());
+    }
+
+    @Test
+    void chargesAndPaymentsAreRoundedBeforeAnythingMoves() {
+        readyToBuy(TradeMode.BOTH);
+        when(vault.charge(anyDouble())).thenAnswer(i -> Math.ceil(i.getArgument(0)));
+        when(vault.payout(anyDouble())).thenAnswer(i -> Math.floor(i.getArgument(0)));
+        assertEquals(103, await(service.buy(player, item.id(), 1)).total());
+        verify(vault).withdraw(player, 103);
+        storage.set(new ItemStack[] { stack(5, customMetadata) });
+        assertEquals(97, await(service.sell(player, item.id(), 1)).total());
+        verify(vault).deposit(player, 97);
+    }
+
+    @Test
+    void aSaleTheEconomyCannotPayForKeepsTheItems() throws SQLException {
+        when(vault.payout(anyDouble())).thenReturn(0.0);
+        assertEquals(TradeResult.Status.INSUFFICIENT_ITEMS, await(service.sell(player, item.id(), 1)).status());
+        assertEquals(14, heldCustom());
+        verify(vault, never()).deposit(any(), anyDouble());
+        assertNoSaleRecorded();
+    }
+
+    // the confirm screen: items picked up while it is open were never agreed to
+    @Test
+    void sellAllWithAmountsSellsNoMoreThanThose() {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        assertEquals(10, await(service.sellAll(player, java.util.Map.of(item.id(), 10L))).units());
+        assertEquals(4, heldCustom());
+        assertEquals(4, await(service.sellAll(player, java.util.Map.of(item.id(), 10L))).units(), "fewer held than listed");
     }
 }

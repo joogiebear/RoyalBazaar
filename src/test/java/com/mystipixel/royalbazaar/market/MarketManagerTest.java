@@ -342,6 +342,18 @@ class MarketManagerTest {
     }
 
     @Test
+    void sellAllCanBeTurnedOffForACategoryAndBackOnForAnItem(@TempDir Path tmp) throws Exception {
+        String yaml = """
+                defaults:
+                  sell_all: false
+                """ + FARMING.replace("base_price: 5", "base_price: 5\n    sell_all: true");
+        MarketManager market = new MarketManager(LOG);
+        market.load(List.of(category("farming", yaml, true)), 0.2, noShop(tmp));
+        assertFalse(market.get("minecraft:wheat").inSellAll());
+        assertTrue(market.get("minecraft:carrot").inSellAll());
+    }
+
+    @Test
     void categoryDefaultTradeModeAppliesUnlessTheItemOverridesIt(@TempDir Path tmp) throws Exception {
         String yaml = """
                 defaults:
@@ -389,5 +401,106 @@ class MarketManagerTest {
         MarketItem wheat = items.stream().filter(i -> i.id().equals("minecraft:wheat")).findFirst().orElseThrow();
         assertEquals(4, wheat.floor(), 1e-9);
         assertEquals(30, wheat.ceiling(), 1e-9);
+    }
+
+    private static final String LINKED = """
+            items:
+              block:
+                item: "minecraft:hay_block"
+                linked_to: wheat
+                ratio: 9
+              wheat:
+                item: "minecraft:wheat"
+                base_price: 10
+                elasticity: 900
+            """;
+
+    @Test
+    void aLinkedItemIsAlwaysWorthItsRatioOfTheOther(@TempDir Path tmp) throws Exception {
+        MarketManager market = new MarketManager(LOG);
+        market.load(List.of(category("farming", LINKED, true)), 0.2, noShop(tmp));
+        MarketItem wheat = market.get("minecraft:wheat");
+        MarketItem block = market.get("minecraft:hay_block");
+        assertEquals(90, block.mid(), 1e-9);
+        assertEquals(List.of("minecraft:wheat"), market.ids(), "one stored price for both");
+
+        market.apply(new StateRow("minecraft:wheat", 12, 11, true, 5, 0));
+        assertEquals(108, block.mid(), 1e-9);
+        assertTrue(block.frozen());
+        market.apply(new StateRow("minecraft:hay_block", 1, 1, false, 99, 0));
+        assertEquals(108, block.mid(), 1e-9, "a row left from before the link is ignored");
+
+        // buying 1 block costs the same as 9 wheat, and moves the shared price as far
+        Curve wide = block.curve().withSpread(wheat.spread());
+        assertEquals(PricingEngine.buyCost(wheat, 9), PricingEngine.buyCost(wide, block.mid(), 1), 1e-9);
+        assertEquals(PricingEngine.midAfterBuy(wheat, 9),
+                block.curve().toStored(PricingEngine.midAfterBuy(block, 1)), 1e-9);
+    }
+
+    @Test
+    void linkingAndUnlinkingOnAReloadNeverKeepsThePriceOfTheOtherRow(@TempDir Path tmp) throws Exception {
+        String apart = LINKED.replace("linked_to: wheat\n    ratio: 9", "base_price: 50");
+        MarketManager market = new MarketManager(LOG);
+        market.load(List.of(category("farming", apart, true)), 0.2, noShop(tmp));
+        market.apply(new StateRow("minecraft:hay_block", 70, 70, false, 400, 0));
+        market.apply(new StateRow("minecraft:wheat", 12, 12, false, 3, 0));
+        market.get("minecraft:hay_block").volume().recordSell(8);
+
+        market.load(List.of(category("farming", LINKED, true)), 0.2, noShop(tmp));
+        assertEquals(108, market.get("minecraft:hay_block").mid(), 1e-9);
+        assertEquals(8, market.get("minecraft:hay_block").volume().sold24h());
+        market.apply(new StateRow("minecraft:wheat", 13, 12, false, 4, 0));
+        assertEquals(117, market.get("minecraft:hay_block").mid(), 1e-9, "its old version number is gone");
+
+        market.load(List.of(category("farming", apart, true)), 0.2, noShop(tmp));
+        market.apply(new StateRow("minecraft:hay_block", 70, 70, false, 2, 0));
+        assertEquals(70, market.get("minecraft:hay_block").mid(), 1e-9);
+    }
+
+    @Test
+    void theEcoShopPriceOfALinkedItemLimitsTheWholeFamily(@TempDir Path tmp) throws Exception {
+        java.nio.file.Files.createDirectories(tmp.resolve("EcoShop/categories"));
+        java.nio.file.Files.writeString(tmp.resolve("EcoShop/categories/a.yml"), """
+                items:
+                - item: hay_block
+                  buy: {type: coins, value: 117}
+                """);
+        MarketManager market = new MarketManager(LOG);
+        market.load(List.of(category("farming", LINKED, true)), 0.2, new EcoShopHook(tmp.toFile(), LOG));
+        MarketItem wheat = market.get("minecraft:wheat");
+        MarketItem block = market.get("minecraft:hay_block");
+        assertEquals(117, PricingEngine.sellPrice(block.curve(), block.ceiling()), 1e-9);
+        assertEquals(block.ceiling(), wheat.ceiling() * 9, 1e-9);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"linked_to: nothing", "linked_to: hay_block", "linked_to: wheat\n    ratio: 0",
+            "linked_to: ''", "linked_to: wheat\n    spread: 2"})
+    void aLinkThatCannotWorkSkipsTheItem(String link, @TempDir Path tmp) throws Exception {
+        MarketManager market = new MarketManager(LOG);
+        market.load(List.of(category("farming", LINKED.replace("linked_to: wheat\n    ratio: 9", link), true)), 0.2,
+                noShop(tmp));
+        assertNull(market.get("minecraft:hay_block"));
+        assertEquals(10, market.get("minecraft:wheat").mid());
+    }
+
+    // buy one member, craft it into another and sell that to EcoShop, or the other way round
+    @ParameterizedTest
+    @ValueSource(strings = {"both", "sell_only", "buy_only"})
+    void noItemOfAFamilyCanBeCraftedIntoAProfitAtEcoShop(String mode, @TempDir Path tmp) throws Exception {
+        java.nio.file.Files.createDirectories(tmp.resolve("EcoShop/categories"));
+        java.nio.file.Files.writeString(tmp.resolve("EcoShop/categories/a.yml"), """
+                items:
+                - item: hay_block
+                  buy: {type: coins, value: 120}
+                  sell: {type: coins, value: 94}
+                """);
+        String yaml = LINKED.replace("elasticity: 900", "elasticity: 900\n    spread: 0.02")
+                .replace("ratio: 9", "ratio: 9\n    spread: 0.10\n    trade_mode: " + mode);
+        MarketManager market = new MarketManager(LOG);
+        market.load(List.of(category("farming", yaml, true)), 0.2, new EcoShopHook(tmp.toFile(), LOG));
+        Curve wheat = market.get("minecraft:wheat").curve();
+        assertTrue(9 * PricingEngine.buyPrice(wheat, wheat.floor()) >= 94 - 1e-9);
+        assertTrue(9 * PricingEngine.sellPrice(wheat, wheat.ceiling()) <= 120 + 1e-9);
     }
 }

@@ -20,7 +20,7 @@ public final class MarketItem {
     private final double floor;         // absolute = basePrice * floor_pct
     private final double ceiling;       // absolute = basePrice * ceiling_pct
     private final TradeMode tradeMode;
-    private final Curve curve;
+    private Curve curve;
 
     private double mid;
     private double midYesterday;
@@ -36,9 +36,14 @@ public final class MarketItem {
     private double midWeekAgo;
     private double weekLow;
     private double weekHigh;
+    private String dayGraph = "";
 
     // grid position from config, or -1 to flow into the next free slot
     private int pinnedSlot = -1;
+    private Curve.Link wantedLink;
+
+    // from config: gear and food can be left out of "sell all"
+    private boolean inSellAll = true;
 
     // Not final: a reload hands the live window to the item's replacement (see carryOver).
     private VolumeWindow volume = new VolumeWindow();
@@ -72,6 +77,38 @@ public final class MarketItem {
         this.emaShort = this.mid;
     }
 
+    /** This item with other limits; everything else, and its place in the menus, is the same. */
+    MarketItem withRange(double floor, double ceiling) {
+        return copy(basePrice, elasticity, reversionRate, floor, ceiling, null);
+    }
+
+    /**
+     * This item priced at {@code ratio} times {@code other}, now and after every trade in either. It takes the
+     * other's curve in its own units: a trade of n of this moves the shared price as n x ratio of the other would.
+     */
+    MarketItem linkedTo(MarketItem other, double ratio) {
+        return copy(other.basePrice * ratio, other.elasticity / ratio, other.reversionRate, other.floor * ratio,
+                other.ceiling * ratio, new Curve.Link(other.id, ratio));
+    }
+
+    private MarketItem copy(double base, double elasticity, double reversion, double floor, double ceiling,
+                            Curve.Link link) {
+        MarketItem copy = new MarketItem(id, categoryId, groupId, displayName, base, spread, minSpread, elasticity,
+                reversion, floor, ceiling, tradeMode);
+        copy.curve = copy.curve.withLink(link);
+        copy.pinnedSlot = pinnedSlot;
+        copy.inSellAll = inSellAll;
+        return copy;
+    }
+
+    /**
+     * What {@code linked_to} and {@code ratio} ask for, until {@link MarketManager} has found the other item.
+     * Null for an item with a price of its own.
+     */
+    Curve.Link wantedLink() { return wantedLink; }
+
+    public void setWantedLink(Curve.Link wantedLink) { this.wantedLink = wantedLink; }
+
     /**
      * Takes a row read from the database. Returns false and keeps the cache when the row is older than
      * what this item already has, e.g. a poll that read the row before this server's own trade landed.
@@ -95,8 +132,22 @@ public final class MarketItem {
         return true;
     }
 
+    /** Starts a linked item at the price it shares, until the row is read. */
+    void follow(MarketItem source) {
+        double ratio = curve.link().ratio();
+        this.version = -1;
+        apply(new StateRow(id, source.mid * ratio, source.midYesterday * ratio, source.frozen, source.version,
+                source.updatedAt));
+        this.emaShort = source.emaShort * ratio;
+        setWeekStats(source.midWeekAgo * ratio, source.weekLow * ratio, source.weekHigh * ratio);
+    }
+
     /** Take over the cached state of the item this one replaces on reload, until its row is read again. */
     public void carryOver(MarketItem old) {
+        this.volume = old.volume;
+        if (curve.link() != null || old.curve.link() != null) {
+            return;     // its price comes from another row than before, whose version says nothing about this one
+        }
         this.mid = PricingEngine.clamp(old.mid, floor, ceiling);
         this.midYesterday = old.midYesterday;
         this.emaShort = old.emaShort;
@@ -106,8 +157,13 @@ public final class MarketItem {
         this.midWeekAgo = old.midWeekAgo;
         this.weekLow = old.weekLow;
         this.weekHigh = old.weekHigh;
-        this.volume = old.volume;
+        this.dayGraph = old.dayGraph;
     }
+
+    /** Whether "sell all" sells this item ({@code sell_all} in its category file). */
+    public boolean inSellAll() { return inSellAll; }
+
+    public void setInSellAll(boolean inSellAll) { this.inSellAll = inSellAll; }
 
     public int pinnedSlot() { return pinnedSlot; }
 
@@ -123,8 +179,20 @@ public final class MarketItem {
 
     /** The curve a player with this mayor {@code modifier} trades on; {@link #curve()} itself at 1.0. */
     public Curve curveFor(double modifier) {
-        return curve.withSpread(PricingEngine.effectiveSpread(spread, minSpread, modifier));
+        return curveFor(modifier, 1.0);
     }
+
+    /** As {@link #curveFor(double)}, with the sell tax multiplied too. A perk can lower the tax, never raise it. */
+    public Curve curveFor(double spreadModifier, double taxModifier) {
+        double tax = taxModifier < 1.0 ? curve.sellTax() * Math.max(0, taxModifier) : curve.sellTax();
+        return curve.withSpread(PricingEngine.effectiveSpread(spread, minSpread, spreadModifier)).withSellTax(tax);
+    }
+
+    /** Set when the item is loaded, before anyone is quoted a price. */
+    void setSellTax(double sellTax) {
+        curve = curve.withSellTax(sellTax);
+    }
+
     public double elasticity() { return elasticity; }
     public double reversionRate() { return reversionRate; }
     public double floor() { return floor; }
@@ -154,6 +222,11 @@ public final class MarketItem {
     }
 
     // the baseline is derived from rb_history, never written back
+    /** {@link Sparkline} of the last 24 hours, or empty. */
+    public String dayGraph() { return dayGraph; }
+
+    public void setDayGraph(String dayGraph) { this.dayGraph = dayGraph; }
+
     public void setMidYesterday(double midYesterday) {
         if (midYesterday > 0) {
             this.midYesterday = midYesterday;

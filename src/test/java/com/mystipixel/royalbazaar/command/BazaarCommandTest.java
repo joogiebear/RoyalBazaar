@@ -48,7 +48,7 @@ class BazaarCommandTest {
         when(plugin.messages()).thenReturn(messages);
         when(messages.get(anyString(), anyString())).thenAnswer(i -> i.getArgument(1));
         return new BazaarCommand(plugin, gui, market, service,
-                new BazaarMarketService(messages, market, service, gui, null, () -> { }));
+                new BazaarMarketService(messages, market, service, gui, null, List::of));
     }
 
     private static CategoryConfig category(String id, String yaml) throws InvalidConfigurationException {
@@ -118,7 +118,8 @@ class BazaarCommandTest {
         List<MarketItem> all = List.of(new MarketItem("minecraft:stone_bricks", "test", null, "",
                 10, 0.05, 1000, 0.02, 1, 100, TradeMode.BUY_ONLY));
         when(market.all()).thenReturn(all);
-        when(service.sellAll(eq(player), any())).thenReturn(
+        when(service.config()).thenReturn(mock(com.mystipixel.royalbazaar.config.PluginConfig.class));
+        when(service.sellAll(eq(player), anyCollection())).thenReturn(
                 CompletableFuture.completedFuture(new BazaarService.SellAllResult(0, 0, 0, 0)));
         command().onCommand(player, null, "bazaar", new String[]{"sellall"});
         verify(service).sellAll(eq(player), argThat((Collection<MarketItem> scope) -> scope == all));

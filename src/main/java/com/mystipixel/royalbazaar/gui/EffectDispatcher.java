@@ -10,7 +10,6 @@ import com.mystipixel.royalbazaar.service.BazaarService;
 import com.mystipixel.royalbazaar.util.Text;
 import org.bukkit.Sound;
 import org.bukkit.entity.Player;
-import org.bukkit.event.inventory.InventoryType;
 
 import java.util.Collection;
 import java.util.List;
@@ -73,6 +72,8 @@ public final class EffectDispatcher {
             case "rbazaar_buy_prompt" -> prompt.begin(player, e.argString("item", null), true);
             case "rbazaar_sell_prompt" -> prompt.begin(player, e.argString("item", null), false);
             case "rbazaar_sell_all" -> sellAll(player, e.argString("scope", "category"));
+            case "rbazaar_sell_all_confirm" -> confirmSellAll(player);
+            case "rbazaar_open_history" -> gui.openHistory(player);
             case "rbazaar_open_trends" -> gui.openTrends(player);
             case "rbazaar_search" -> beginSearch(player);
             case "rbazaar_back" -> goBack(player);
@@ -149,6 +150,9 @@ public final class EffectDispatcher {
     }
 
     static void sendFailure(MessageManager messages, Player player, TradeResult r) {
+        if (r.status() == TradeResult.Status.CANCELLED) {
+            return; // whoever cancelled it has told the player
+        }
         String reason = r.message() != null ? r.message() : messages.get("trade.reasons.generic", "Trade failed.");
         messages.send(player, "trade.failed", "&c{reason}", Map.of("reason", reason));
     }
@@ -169,9 +173,32 @@ public final class EffectDispatcher {
             items = market.all();
             what = messages.get("sell-all.scope-inventory", "your inventory");
         }
+        if (service.config().sellAllConfirm()) {
+            List<String> ids = items.stream().map(MarketItem::id).toList();
+            if (!gui.openSellAll(player, what, ids, categoryId, groupId, 1)) {
+                messages.send(player, "sell-all.nothing", "&eNothing in {scope} could be sold here.",
+                        Map.of("scope", what));
+            }
+            return;
+        }
         service.sellAll(player, items).thenAccept(result -> {
             sendSellAllSummary(messages, player, what, result);
             gui.refresh(player);
+        });
+    }
+
+    // sells what the screen listed and nothing picked up since, then returns to the menu it was opened from
+    private void confirmSellAll(Player player) {
+        OpenView view = gui.viewOf(player);
+        if (view == null || view.sellAll() == null) {
+            return;
+        }
+        service.sellAll(player, view.sellAll().shown()).thenAccept(result -> {
+            sendSellAllSummary(messages, player, view.sellAll().name(), result);
+            OpenView now = gui.viewOf(player);
+            if (now != null && now.sellAll() != null) {
+                gui.openParent(player, now);
+            }
         });
     }
 
@@ -216,7 +243,7 @@ public final class EffectDispatcher {
                 List.of("&fBuy a custom amount", "&7How many do you want to buy?"));
         textInput.request(player, title, typed -> {
             if (typed == null) {
-                if (canReopen(player)) gui.openBuy(player, itemId);
+                if (textInput.mayOpenMenu(player)) gui.openBuy(player, itemId);
                 return;
             }
             if (typed.isBlank()) {
@@ -238,7 +265,9 @@ public final class EffectDispatcher {
             }
             service.buy(player, itemId, amount).thenAccept(result -> {
                 sendFeedback(player, result);
-                gui.openBuy(player, itemId);
+                if (textInput.mayOpenMenu(player)) {
+                    gui.openBuy(player, itemId);
+                }
             });
         });
     }
@@ -267,6 +296,10 @@ public final class EffectDispatcher {
                 return;
             }
         }
+        if (view.sellAll() != null) {
+            gui.openParent(player, view);
+            return;
+        }
         if (view.groupId() != null && view.categoryId() != null) {
             gui.openCategory(player, view.categoryId(), 1);
             return;
@@ -279,7 +312,7 @@ public final class EffectDispatcher {
                 List.of("&fSearch the bazaar", "&7Type an item name"));
         textInput.request(player, title, query -> {
             if (query == null) {
-                if (canReopen(player)) gui.openDefault(player);
+                if (textInput.mayOpenMenu(player)) gui.openDefault(player);
                 return;
             }
             if (query.isBlank()) {
@@ -290,17 +323,14 @@ public final class EffectDispatcher {
         });
     }
 
-    // after a null answer the player may have quit, died, opened another menu or started a newer prompt
-    private boolean canReopen(Player player) {
-        if (!player.isOnline() || player.isDead() || textInput.isWaiting(player)) return false;
-        InventoryType top = player.getOpenInventory().getTopInventory().getType();
-        return top == InventoryType.CRAFTING || top == InventoryType.CREATIVE;
-    }
-
     // stays inside a search result set rather than falling back to a category
     private void turnPage(Player player, int page) {
         OpenView view = gui.viewOf(player);
-        if (view != null && view.query() != null) {
+        if (view != null && view.sellAll() != null) {
+            gui.openSellAll(player, view.sellAll().name(), view.sellAll().ids(), view.categoryId(), view.groupId(), page);
+        } else if (view != null && view.history() != null) {
+            gui.openHistory(player, view.history(), page);
+        } else if (view != null && view.query() != null) {
             gui.openSearch(player, view.query(), page);
         } else {
             gui.openCategory(player, current(player), page);

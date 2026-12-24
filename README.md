@@ -122,6 +122,9 @@ tab completion and apply on restart.
 | `/bz price <item>` | Show an item's live buy / sell / mid |
 | `/bz reload` | **Admin.** Reload config, categories, menus |
 | `/bz admin <set\|reset\|freeze\|unfreeze> <item> [mid]` | **Admin.** Set, reset or freeze an item's price on every server |
+| `/bz history` | Your own trades, newest first |
+| `/bz admin history <player> [page]` | **Admin.** A player's trades, also when they are offline |
+| `/bz admin flow [item]` | **Admin.** Coins the bazaar paid out and took in over the last 24 hours, in all and for the items that created the most, or for one item |
 | `/bz admin` | **Admin.** Opens the admin menu another plugin registered (`BazaarMenu`), else shows the usage |
 
 | Node | Default |
@@ -137,7 +140,6 @@ The bundled `categories/` are **vanilla-only** — 338 items across farming, min
 fishes and oddities — so a fresh install works on any server without EcoItems. `oddities.yml` carries
 a commented EcoItems example showing `base_price: auto` and the NPC anchors; uncomment it only if
 that plugin is installed.
-
 
 One file per category in `categories/`. The file name is the category id.
 
@@ -182,6 +184,25 @@ the complete item (apart from `trading.ignored-data-namespaces`), so other potio
 strengths, names or custom data do not match. Plain material ids and eco lookups keep their existing
 behavior.
 
+### Linking items that craft into each other
+
+Every item has a price of its own, so an iron block can drift away from nine ingots, and players can then
+craft one into the other for a profit. `linked_to` gives them one shared price:
+
+```yaml
+  iron_block:
+    item: "minecraft:iron_block"
+    linked_to: "minecraft:iron_ingot"
+    ratio: 9                # one block is always worth nine ingots
+```
+
+A linked item needs no `base_price`; its base, limits, elasticity and reversion come from the other item, and
+`spread`, `trade_mode`, `group`, `display` and `sell_all` stay its own. Trading either one moves both, and
+freezing or setting the price of either one does so for both. With the EcoShop guard on, the shared price stays
+inside EcoShop's prices for every item in the family. The other item can be in any category but can't be linked
+itself: link the whole family to one item. Nothing is linked by default. If you remove a link later, the item goes
+back to the price and freeze it had before; `/bz admin reset <item>` starts it at its base price instead.
+
 ### Buy-only and sell-only items
 
 `trade_mode` sets which way players can trade an item, from the player's side: `both` (the default),
@@ -219,12 +240,28 @@ sell-only item is a steady money source; a buy-only item is a money sink. With t
 only the routes players can actually take are bracketed: a buy-only item keeps the floor that stops
 "buy here, sell to EcoShop", a sell-only item keeps the ceiling that stops "buy from EcoShop, sell here".
 
+### Protecting items from Sell All
+
+Sell All and `/bazaar sellall` sell every plain item the player carries that the bazaar buys. Three
+settings hold it back; all are off by default:
+
+- `sell_all: false` on an item, or under `defaults:` for a whole category, leaves it out. Players can
+  still sell it from its own page.
+- `trading.sell-all.skip-hotbar` in `config.yml` never sells what is in the hotbar.
+- `trading.sell-all.confirm` first opens a screen (`gui/bazaar_sell_all.yml`) with the items, amounts and
+  total, and sells only those after a click.
+
 ### The spread is your inflation sink
 
 Buy price is `mid × (1 + spread/2)`, sell price is `mid × (1 − spread/2)`. Every round trip through
 the bazaar destroys a little money. Without a spread the bazaar leaks value and gets arbitraged.
 
 ---
+
+The bazaar buys without limit, down to each item's floor, so it can create a lot of money.
+`/bz admin flow` shows how much and through which items. `trading.sell-tax-percent` (0 by default) takes
+a cut of every sale on top of the spread; the prices in the menus, placeholders and API already have it
+taken off. With RoyalMayors, a perk on `bazaar_tax` can lower the tax for a player, down to none.
 
 ### Fixing an item to a slot
 
@@ -309,7 +346,7 @@ category-rail:
 Which category `/bazaar` opens is `default-category` in `config.yml`; leave it empty and the first
 configured category is used. `/bazaar <category>` opens one by its file name or by a name listed in
 its optional `aliases`, ignoring case; a file name wins over another category's alias. Use one-word
-names other than `reload`, `price`, `sellall` and `admin`. Tab completion offers the aliases (the id
+names other than `reload`, `price`, `sellall`, `history` and `admin`. Tab completion offers the aliases (the id
 when there are none):
 
 ```yaml
@@ -356,7 +393,7 @@ content:
 ```
 
 **Effect ids:** `rbazaar_open_product` `rbazaar_open_buy` `rbazaar_buy` `rbazaar_sell`
-`rbazaar_sell_all` `rbazaar_search` `rbazaar_buy_prompt` `rbazaar_sell_prompt`
+`rbazaar_sell_all` `rbazaar_sell_all_confirm` `rbazaar_open_history` `rbazaar_search` `rbazaar_buy_prompt` `rbazaar_sell_prompt`
 `rbazaar_buy_amount_prompt` `rbazaar_back` `rbazaar_next_page` `rbazaar_prev_page` `open_menu`
 `close` / `close_inventory` `play_sound` `send_message`
 
@@ -376,7 +413,7 @@ button behaves correctly however the player arrived.
 `%rbazaar_sell_value_64%` `%rbazaar_sell_value_all%` `%rbazaar_held_amount%` `%rbazaar_trend%`
 `%rbazaar_change_24h%` `%rbazaar_volume_24h%` `%rbazaar_spread_pct%`
 `%rbazaar_category%` `%rbazaar_category_id%` `%rbazaar_group%` `%rbazaar_group_name%`
-`%rbazaar_trade_mode%`
+`%rbazaar_trade_mode%` `%rbazaar_sell_tax_pct%` `%rbazaar_sparkline_24h%` (the last 24 hours as a small graph)
 
 A fixed slot can also set `disabled-item:` and `disabled-lore:`. They replace the slot's item and lore
 when every buy or sell action on it is turned off by the item's `trade_mode`.
@@ -446,16 +483,27 @@ engine:
   them, including custom-item NBT, so selling a custom item back works correctly. Vanilla ids use
   Bukkit directly.
 - **EcoShop** — price anchoring (see above). Read-only file parse.
-- **EconGuard** — a **pre-trade veto** seam exists: every trade is offered to EconGuard before any
-  money or items move (rate limits, circuit breakers, wash-trade heuristics), plus a post-trade
-  audit feed. *Currently permissive — the real API call is a TODO.*
+- **EconGuard** — every trade is offered to EconGuard before any money or items move, and reported to it
+  afterwards. Flagged players are refused when EconGuard's `enforcement.block-flagged-trades` is on.
+- **Storage plugins** — `BazaarMarket.sellAllFrom` sells straight out of another plugin's storage; RoyalSacks
+  uses it for its "Sell on the Bazaar" button.
 - **Other plugins** — `api.BazaarApi` buys for a player; `api.BazaarMarket` reads categories, items and
   prices, runs a player's buys, sells and sell-alls through the menus' own path, and runs the admin
   actions with the command's checks and messages; a registered `api.BazaarMenu` draws `/bazaar` and
   `/bazaar admin` in place of the Bazaar's menus. All through Bukkit's `ServicesManager`.
 - **RoyalMayors** — mayor perks can lower a player's spread (see "Mayor spread discounts").
+- **RoyalSkyblock** — every trade fires a cancellable `api.BazaarPreTradeEvent` (feature `bazaar.buy` or
+  `bazaar.sell`), whatever started it: the menus, a `command-aliases` label, `BazaarApi` or `BazaarMarket`.
+  RoyalSkyblock's gamemode gate cancels it for profiles that block the Bazaar (Ironman), so an alias or
+  another plugin's menu can't be used to get round it. Older RoyalSkyblock versions gate by command word;
+  `command-aliases` labels now report `bazaar` as an alias, so those see `/shop` as `/bazaar` too.
+- **Quests, skills and other plugins** — with libreforge (any Auxilor plugin) there are two triggers,
+  `bazaar_buy` and `bazaar_sell`: `text` is the item id, `value` the amount, `alt_value` the coins and
+  `item` the item. Other plugins can listen to `BazaarTradeEvent`, or cancel `BazaarPreTradeEvent`.
 - **PlaceholderAPI** — `%royalbazaar_buy_<itemId>%`, `%royalbazaar_sell_<itemId>%`,
-  `%royalbazaar_mid_<itemId>%`. Item ids keep their namespace.
+  `%royalbazaar_mid_<itemId>%` in the economy's own format, and `%royalbazaar_buyprice_<itemId>%`,
+  `%royalbazaar_sellprice_<itemId>%`, `%royalbazaar_midprice_<itemId>%` as the plain number the menus show
+  (many economies print whole coins, which turns a price of 0.40 into 0). Item ids keep their namespace.
 
 ---
 
@@ -504,5 +552,4 @@ into a menu file, so a category added after an upgrade appears on its own.
 
 ### Known rough edges
 
-- **"Sell All" has no confirmation.** One click dumps your entire stack at market. Worth gating.
-- **The EconGuard veto is a permissive stub.** The seam is in place; the call isn't.
+- **"Sell All" has no confirmation by default.** Turn on `trading.sell-all.confirm`.

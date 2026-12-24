@@ -188,32 +188,34 @@ abstract class DatabaseScenarios {
     @Test
     void aSnapshotIsWrittenOncePerIntervalWhicheverServerAsks() throws SQLException {
         List<String> ids = List.of(WHEAT.id(), LOOSE.id());
-        assertTrue(a.snapshotIfDue(ids, 1_000_000, 60_000, 0));
-        assertFalse(b.snapshotIfDue(ids, 1_030_000, 60_000, 0));
+        assertTrue(a.snapshotIfDue(ids, 1_000_000, 60_000));
+        assertFalse(b.snapshotIfDue(ids, 1_030_000, 60_000));
         assertEquals(2, count(a, "rb_history"));
-        assertTrue(b.snapshotIfDue(ids, 1_060_000, 60_000, 1_000_001));
+        assertTrue(b.snapshotIfDue(ids, 1_060_000, 60_000));
+        b.prune(1_000_001, () -> false);
         assertEquals(2, count(a, "rb_history"), "the older snapshot is pruned");
         assertEquals(10, b.earliestMidSince(0).get(WHEAT.id()), 1e-9);
     }
 
     @Test
-    void theSnapshotPruneAlsoTrimsTheTradeLog() throws SQLException {
+    void pruningAlsoTrimsTheTradeLog() throws SQLException {
         a.trade(WHEAT, TradeSide.BUY, 1, 10, PLAYER, 10);
-        List<String> ids = List.of(WHEAT.id(), LOOSE.id());
-        assertTrue(a.snapshotIfDue(ids, 1_000_000, 60_000, 1));
+        a.prune(1, () -> false);
         assertEquals(1, count(a, "rb_transactions"), "kept while inside retention");
-        assertTrue(a.snapshotIfDue(ids, 1_060_000, 60_000, System.currentTimeMillis() + 1));
+        a.prune(System.currentTimeMillis() + 1, () -> true);
+        assertEquals(1, count(a, "rb_transactions"), "nothing is deleted once the server is stopping");
+        a.prune(System.currentTimeMillis() + 1, () -> false);
         assertEquals(0, count(a, "rb_transactions"));
     }
 
     @Test
     void historyStatsWrittenByOneServerAreReadByTheOther() throws SQLException {
         List<String> ids = List.of(WHEAT.id(), LOOSE.id());
-        a.snapshotIfDue(ids, 1_000_000, 60_000, 0);
+        a.snapshotIfDue(ids, 1_000_000, 60_000);
         a.setMid(WHEAT.id(), 14);
-        a.snapshotIfDue(ids, 1_060_000, 60_000, 0);
+        a.snapshotIfDue(ids, 1_060_000, 60_000);
         a.setMid(WHEAT.id(), 12);
-        a.snapshotIfDue(ids, 1_120_000, 60_000, 0);
+        a.snapshotIfDue(ids, 1_120_000, 60_000);
         Map<String, double[]> written = a.writeStats(1_000_000, 1_060_000);
         assertArrayEquals(new double[]{10, 10, 14, 14}, written.get(WHEAT.id()), 1e-9);
         assertArrayEquals(written.get(WHEAT.id()), b.stats().get(WHEAT.id()), 1e-9);
@@ -270,5 +272,70 @@ abstract class DatabaseScenarios {
         assertEquals(2L * perServer, end.version(), "no trade overwrote another");
         assertEquals(10 * Math.exp(2.0 * perServer / LOOSE.elasticity()), end.mid(), 1e-6);
         assertEquals(2L * perServer, count(a, "rb_transactions"));
+    }
+
+    @Test
+    void pruningWorksThroughManyDaysAndGapsButKeepsWhatIsNewer() throws SQLException {
+        long day = 24L * 60 * 60 * 1000;
+        List<String> ids = List.of(WHEAT.id());
+        for (long d : new long[]{1, 2, 3, 40, 41, 100, 101}) {
+            assertTrue(a.snapshotIfDue(ids, d * day, 60_000));
+        }
+        assertTrue(a.snapshotIfDue(ids, 102 * day, 60_000));
+        a.prune(100 * day, () -> false);
+        assertEquals(3, count(a, "rb_history"));
+    }
+
+    @Test
+    void theMoneyFlowAddsUpBothSidesOverEveryServer() throws SQLException {
+        long before = System.currentTimeMillis();
+        a.trade(WHEAT, TradeSide.SELL, 20, 10, PLAYER, 190);
+        b.trade(WHEAT, TradeSide.BUY, 5, row(b, WHEAT).mid(), PLAYER, 50);
+        a.trade(LOOSE, TradeSide.BUY, 1, 10, PLAYER, 15);
+        Map<String, BazaarDatabase.Flow> flow = a.flowSince(before);
+        assertEquals(new BazaarDatabase.Flow(5, 50, 20, 190), flow.get(WHEAT.id()));
+        assertEquals(140, flow.get(WHEAT.id()).net());
+        assertEquals(-15, flow.get(LOOSE.id()).net());
+        assertTrue(a.flowSince(System.currentTimeMillis() + 1000).isEmpty());
+    }
+
+    @Test
+    void tradesOfALinkedItemMoveTheSharedPriceAndAreLoggedUnderTheirOwnName() throws SQLException {
+        Curve bale = new Curve("minecraft:hay_block", 90, 0.05, WHEAT.elasticity() / 9, 0.02, 9, 900, 0,
+                new Curve.Link(WHEAT.id(), 9));
+        TradeOutcome sold = a.trade(bale, TradeSide.SELL, 2, 90, PLAYER, 170);
+        assertTrue(sold.ok());
+        assertEquals(WHEAT.id(), sold.row().id());
+        assertEquals(PricingEngine.midAfterSell(WHEAT, 10, 18), row(b, WHEAT).mid(), 1e-9);
+        assertEquals(170, a.flowSince(0).get("minecraft:hay_block").paidToPlayers());
+
+        a.undo(bale, TradeSide.SELL, 2, sold.logId());
+        assertEquals(10, row(b, WHEAT).mid(), 1e-9);
+        assertEquals(TradeOutcome.Status.PRICE_MOVED, a.trade(bale, TradeSide.BUY, 1, 10, PLAYER, 10).status(),
+                "a quote in wheat prices is not a quote for bales");
+    }
+
+    @Test
+    void aPlayersTradesComeNewestFirstAndInPages() throws SQLException {
+        a.trade(WHEAT, TradeSide.BUY, 1, 10, PLAYER, 11);
+        b.trade(LOOSE, TradeSide.SELL, 2, 10, PLAYER, 12);
+        a.trade(WHEAT, TradeSide.BUY, 9, row(a, WHEAT).mid(), UUID.randomUUID(), 99);
+        List<BazaarDatabase.LoggedTrade> trades = a.history(PLAYER, 10, 0);
+        assertEquals(List.of(LOOSE.id(), WHEAT.id()), trades.stream().map(BazaarDatabase.LoggedTrade::itemId).toList());
+        assertEquals(TradeSide.SELL, trades.getFirst().side());
+        assertEquals(12, trades.getFirst().total());
+        assertEquals(List.of(trades.get(1)), a.history(PLAYER, 10, 1));
+        assertEquals(1, a.history(PLAYER, 1, 0).size());
+    }
+
+    @Test
+    void priceStepsAverageEachSpanAndLeaveEmptyOnesAtZero() throws SQLException {
+        List<String> ids = List.of(WHEAT.id());
+        a.snapshotIfDue(ids, 1_000, 0);
+        a.setMid(WHEAT.id(), 20);
+        a.snapshotIfDue(ids, 1_500, 0);
+        a.snapshotIfDue(ids, 3_200, 0);
+        a.snapshotIfDue(ids, 9_000, 0);
+        assertArrayEquals(new double[]{15, 0, 20, 0}, a.priceSteps(1_000, 1_000, 4).get(WHEAT.id()), 1e-9);
     }
 }

@@ -35,7 +35,7 @@ public final class ConfigValidator {
             warn("trading.npc-arbitrage-conflict is '" + conflict + "'; expected keep or skip. Using keep.");
         }
 
-        double minSpread = plugin.getConfig().getDouble("trading.min-spread-multiplier", 0.5);
+        double minSpread = config.yaml().getDouble("trading.min-spread-multiplier", 0.5);
         if (!(minSpread > 0)) {
             warn("trading.min-spread-multiplier is " + minSpread + "; it must be above 0 so trades always pay"
                     + " some spread. Using 0.5.");
@@ -44,7 +44,13 @@ public final class ConfigValidator {
                     + " the most is 1. Using 1.");
         }
 
-        if (plugin.getConfig().isSet("engine.flush-interval-seconds")) {
+        double tax = config.yaml().getDouble("trading.sell-tax-percent", 0);
+        if (!(tax >= 0 && tax <= 90)) {
+            warn("trading.sell-tax-percent is " + tax + "; expected 0 to 90. Using "
+                    + Math.round(config.sellTax() * 100) + ".");
+        }
+
+        if (config.yaml().isSet("engine.flush-interval-seconds")) {
             warn("engine.flush-interval-seconds is no longer used: every trade is saved as it happens. "
                     + "You can delete the line.");
         }
