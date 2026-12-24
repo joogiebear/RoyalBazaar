@@ -4,14 +4,15 @@ import com.mystipixel.royalbazaar.market.Curve;
 import com.mystipixel.royalbazaar.market.PricingEngine;
 import com.mystipixel.royalbazaar.market.StateRow;
 import com.mystipixel.royalbazaar.market.TradeSide;
+import com.mystipixel.royalcommon.storage.Database;
+import com.mystipixel.royalcommon.storage.DatabaseSettings;
 import com.mystipixel.royalcommon.storage.Dialect;
+import com.mystipixel.royalcommon.storage.DuplicateServerCheck;
 import com.mystipixel.royalcommon.storage.Lease;
 import com.mystipixel.royalcommon.storage.SchemaVersion;
 import com.mystipixel.royalcommon.storage.Tx;
 import com.mystipixel.royalcommon.storage.TxRunner;
 import com.mystipixel.royalcommon.storage.VersionPoller;
-import com.zaxxer.hikari.HikariConfig;
-import com.zaxxer.hikari.HikariDataSource;
 import org.bukkit.configuration.ConfigurationSection;
 
 import javax.sql.DataSource;
@@ -28,8 +29,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
@@ -39,14 +40,15 @@ import java.util.logging.Logger;
  */
 public final class BazaarDatabase {
 
-    public enum Type { SQLITE, MYSQL }
-
     static final int SCHEMA_VERSION = 3;
-    static final int TRANSACTION_ATTEMPTS = 3;
+    // one for trades and one for the engine, whose statistics read a week of history; every transaction takes the
+    // write lock up front and waits its turn for it
+    private static final int SQLITE_CONNECTIONS = 2;
 
     private static final String SELECT_ROW = "SELECT item_id, mid_price, mid_yesterday, frozen, version, updated_at"
             + " FROM rb_state";
     private static final int CHUNK = 500;
+    private static final long DAY_MS = 24L * 60L * 60L * 1000L;
 
     /** What a trade transaction did. {@code row} is the item's row after it, or as found when refused. */
     public record TradeOutcome(Status status, StateRow row, long logId) {
@@ -62,8 +64,8 @@ public final class BazaarDatabase {
     private final ConfigurationSection config;
     private final Logger logger;
 
-    private Type type;
-    private HikariDataSource pool;
+    private Database database;
+    private DataSource pool;
     private TxRunner db;
 
     public BazaarDatabase(File dataFolder, ConfigurationSection storageConfig, Logger logger) {
@@ -73,49 +75,19 @@ public final class BazaarDatabase {
     }
 
     public void init() throws SQLException {
-        String rawType = config.getString("type", "SQLITE").toUpperCase();
-        this.type = "MYSQL".equals(rawType) ? Type.MYSQL : Type.SQLITE;
-
-        HikariConfig hikari = new HikariConfig();
-        hikari.setPoolName("RoyalBazaar");
-
-        if (type == Type.MYSQL) {
-            ConfigurationSection my = config.getConfigurationSection("mysql");
-            String host = my.getString("host", "localhost");
-            int port = my.getInt("port", 3306);
-            String database = my.getString("database", "royalbazaar");
-            String props = my.getString("properties", "useSSL=false");
-            registerDriver("com.mysql.cj.jdbc.Driver");
-            hikari.setJdbcUrl("jdbc:mysql://" + host + ":" + port + "/" + database + "?" + props);
-            hikari.setDriverClassName("com.mysql.cj.jdbc.Driver");
-            hikari.setUsername(my.getString("username", "root"));
-            hikari.setPassword(my.getString("password", ""));
-            hikari.setMaximumPoolSize(Math.max(1, my.getInt("pool-size", 10)));
-        } else {
-            if (!dataFolder.exists() && !dataFolder.mkdirs()) {
-                logger.warning("Could not create plugin data folder: " + dataFolder);
-            }
-            File file = new File(dataFolder, config.getString("sqlite-file", "bazaar.db"));
-            registerDriver("org.sqlite.JDBC");
-            hikari.setJdbcUrl("jdbc:sqlite:" + file.getAbsolutePath());
-            hikari.setDriverClassName("org.sqlite.JDBC");
-            hikari.setMaximumPoolSize(SqliteSettings.POOL_SIZE);
-            // driver properties, not connectionInitSql (see SqliteSettings)
-            hikari.setDataSourceProperties(SqliteSettings.properties());
-        }
-
-        this.pool = new HikariDataSource(hikari);
+        this.database = Database.open(DatabaseSettings.from(config).poolName("RoyalBazaar").sqliteFile("bazaar.db")
+                .mysqlDatabase("royalbazaar").sqlitePoolSize(SQLITE_CONNECTIONS).build(), dataFolder, logger);
+        this.pool = database.dataSource();
+        this.db = database.tx();
         try {
-            this.db = new TxRunner(pool, TRANSACTION_ATTEMPTS);
             migrate();
-            if (type == Type.SQLITE) {
+            if (!isMysql()) {
                 compact();
             }
         } catch (SQLException | RuntimeException e) {
-            pool.close();
+            database.close();
             throw e;
         }
-        logger.info("Connected to " + type + " storage.");
     }
 
     // SQLite keeps the pages that pruned history and trades free, so the file never shrinks by itself: after a
@@ -145,16 +117,9 @@ public final class BazaarDatabase {
         }
     }
 
-    private void registerDriver(String driverClass) {
-        try {
-            Class.forName(driverClass, true, getClass().getClassLoader());
-        } catch (ClassNotFoundException e) {
-            logger.log(Level.WARNING, "JDBC driver not found on classpath: " + driverClass, e);
-        }
-    }
-
-    public Type type() {
-        return type;
+    /** On MySQL several servers can share the database. */
+    public boolean isMysql() {
+        return db.dialect() == Dialect.MYSQL;
     }
 
     public DataSource dataSource() {
@@ -162,14 +127,21 @@ public final class BazaarDatabase {
     }
 
     public void close() {
-        if (pool != null && !pool.isClosed()) {
-            pool.close();
+        if (database != null) {
+            database.close();
         }
     }
 
     /** A lease on this database, for the job only one server may run (reversion and snapshots). */
     public Lease lease(String serverId) {
         return new Lease(db, "rb", serverId);
+    }
+
+    /** Reports another running server that uses the same server id, as a copied server folder does. */
+    public DuplicateServerCheck duplicateServerCheck(String serverId) throws SQLException {
+        DuplicateServerCheck check = new DuplicateServerCheck(db, "rb", serverId, logger);
+        check.createTable();
+        return check;
     }
 
     public static VersionPoller.Query<String> versionQuery() {
@@ -465,7 +437,7 @@ public final class BazaarDatabase {
         return db.inTransaction(tx -> {
             List<PendingReturn> out = new ArrayList<>();
             List<Long> ids = new ArrayList<>();
-            String lock = type == Type.MYSQL ? " FOR UPDATE" : "";
+            String lock = db.dialect().forUpdate();
             try (PreparedStatement ps = tx.connection().prepareStatement(
                     "SELECT id, item_id, stack FROM rb_returns WHERE player = ? ORDER BY id" + lock)) {
                 ps.setString(1, player.toString());
@@ -567,7 +539,7 @@ public final class BazaarDatabase {
      * then prunes history and the trade log older than {@code pruneBefore} (0 keeps everything). Returns
      * whether it wrote one.
      */
-    public boolean snapshotIfDue(Collection<String> ids, long now, long intervalMs, long pruneBefore)
+    public boolean snapshotIfDue(Collection<String> ids, long now, long intervalMs)
             throws SQLException {
         if (ids.isEmpty()) {
             return false;
@@ -596,20 +568,51 @@ public final class BazaarDatabase {
                 }
                 ps.executeBatch();
             }
-            if (pruneBefore > 0) {
-                try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM rb_history WHERE ts < ?")) {
-                    ps.setLong(1, pruneBefore);
-                    ps.executeUpdate();
-                }
-                // the trade log only feeds the 24h volume; idx_rb_tx_ts keeps this a range delete
-                try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM rb_transactions WHERE ts < ?")) {
-                    ps.setLong(1, pruneBefore);
-                    ps.executeUpdate();
-                }
-            }
             return null;
         });
         return true;
+    }
+
+    /**
+     * Deletes snapshots and logged trades from before {@code before}, until {@code stop} says otherwise; what is
+     * left then goes next time.
+     */
+    public void prune(long before, BooleanSupplier stop) throws SQLException {
+        prune("rb_history", before, stop);
+        // the trade log only feeds the 24h volume; idx_rb_tx_ts keeps this a range delete
+        prune("rb_transactions", before, stop);
+    }
+
+    // A day at a time, oldest first, each in its own transaction: after history-retention-days is lowered there
+    // can be millions of rows to go, and trades wait while one transaction deletes.
+    private void prune(String table, long before, BooleanSupplier stop) throws SQLException {
+        long oldest;
+        try (Connection c = pool.getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT MIN(ts) FROM " + table)) {
+            oldest = rs.next() ? rs.getLong(1) : 0;
+            if (rs.wasNull()) {
+                return;
+            }
+        }
+        while (oldest < before && !stop.getAsBoolean()) {
+            long until = Math.min(before, oldest + DAY_MS);
+            Long next = db.inTransaction(tx -> {
+                try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM " + table + " WHERE ts < ?")) {
+                    ps.setLong(1, until);
+                    ps.executeUpdate();
+                }
+                // skips days without rows
+                try (Statement st = tx.connection().createStatement();
+                     ResultSet rs = st.executeQuery("SELECT MIN(ts) FROM " + table)) {
+                    long ts = rs.next() ? rs.getLong(1) : 0;
+                    return rs.wasNull() ? null : ts;
+                }
+            });
+            if (next == null) {
+                return;
+            }
+            oldest = next;
+        }
     }
 
     /**

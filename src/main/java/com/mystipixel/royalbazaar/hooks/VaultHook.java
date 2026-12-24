@@ -1,76 +1,102 @@
 package com.mystipixel.royalbazaar.hooks;
 
-import net.milkbowl.vault.economy.Economy;
-import net.milkbowl.vault.economy.EconomyResponse;
-import org.bukkit.Bukkit;
+import com.mystipixel.royalcommon.hooks.VaultEconomy;
 import org.bukkit.OfflinePlayer;
-import org.bukkit.plugin.RegisteredServiceProvider;
-import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.plugin.Plugin;
 
-/**
- * Wrapper over the Vault economy (RoyalBank registers as the provider). Call from the main thread.
- */
-public final class VaultHook {
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.function.BooleanSupplier;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
-    private Economy economy;
+/** The server's Vault economy as the bazaar uses it. Main thread only. */
+public class VaultHook {
 
-    public boolean setup() {
-        if (Bukkit.getPluginManager().getPlugin("Vault") == null) {
-            return false;
-        }
-        RegisteredServiceProvider<Economy> rsp = Bukkit.getServicesManager().getRegistration(Economy.class);
-        announce(rsp);
-        if (rsp == null) {
-            return false;
-        }
-        this.economy = rsp.getProvider();
-        return economy != null;
+    private final VaultEconomy economy;
+    private final Logger logger;
+
+    public VaultHook(Plugin plugin) {
+        this(new VaultEconomy(plugin), plugin.getLogger());
     }
 
-    /**
-     * Vault's current provider. Looked up on every call, so an economy that registers or is replaced after
-     * startup (a higher-priority EcoBits currency, say) is used at once; the last one found is kept if Vault
-     * briefly has none.
-     */
-    private Economy economy() {
-        RegisteredServiceProvider<Economy> rsp = Bukkit.getServicesManager().getRegistration(Economy.class);
-        announce(rsp);
-        if (rsp != null && rsp.getProvider() != null) {
-            economy = rsp.getProvider();
-        }
-        return economy;
+    VaultHook(VaultEconomy economy, Logger logger) {
+        this.economy = economy;
+        this.logger = logger;
     }
 
     public boolean isReady() {
-        return economy() != null;
+        return economy.isReady();
     }
 
     public double balance(OfflinePlayer player) {
-        return economy().getBalance(player);
+        return economy.isReady() ? economy.balance(player) : 0;
     }
 
     public boolean has(OfflinePlayer player, double amount) {
-        return economy().has(player, amount);
+        return economy.isReady() && economy.has(player, amount);
     }
 
-    public boolean withdraw(OfflinePlayer player, double amount) {
-        EconomyResponse r = economy().withdrawPlayer(player, amount);
-        return r.transactionSuccess();
-    }
-
-    public boolean deposit(OfflinePlayer player, double amount) {
-        EconomyResponse r = economy().depositPlayer(player, amount);
-        return r.transactionSuccess();
-    }
-
-    /** Format a balance the way the server's economy does (whole coins, for most economies). */
-    public String format(double amount) {
-        Economy current = economy();
-        return current == null ? String.format("%,.2f", amount) : current.format(amount);
+    /** {@code amount} as a player is charged it: rounded up to the digits the economy keeps. */
+    public double charge(double amount) {
+        return round(amount, RoundingMode.CEILING);
     }
 
     /**
-     * Format a bazaar price. Not {@link #format}: economies round to whole coins, which hides the
+     * {@code amount} as a player is paid it: rounded down to the digits the economy keeps, so buying one at a
+     * time and selling in bulk never gains the rounding.
+     */
+    public double payout(double amount) {
+        return round(amount, RoundingMode.FLOOR);
+    }
+
+    private double round(double amount, RoundingMode mode) {
+        int digits = economy.fractionalDigits();
+        if (digits < 0 || !Double.isFinite(amount)) {
+            return amount;
+        }
+        // the first step drops double noise, so 12.300000000000001 isn't charged as 12.31
+        return BigDecimal.valueOf(amount).setScale(digits + 6, RoundingMode.HALF_UP).setScale(digits, mode).doubleValue();
+    }
+
+    public boolean withdraw(OfflinePlayer player, double amount) {
+        return settled("withdraw", player, -amount, () -> economy.withdraw(player, amount));
+    }
+
+    public boolean deposit(OfflinePlayer player, double amount) {
+        return settled("deposit", player, amount, () -> economy.deposit(player, amount));
+    }
+
+    // An economy that throws may or may not have moved the money. The balance tells: treating a payment that
+    // went through as refused would hand the items back as well. Rethrown when even that can't be told.
+    private boolean settled(String what, OfflinePlayer player, double change, BooleanSupplier call) {
+        double before = balanceOrNaN(player);
+        try {
+            return call.getAsBoolean();
+        } catch (RuntimeException | LinkageError e) {
+            double moved = balanceOrNaN(player) - before;
+            boolean unchanged = Math.abs(moved) < Math.abs(change) / 2;
+            boolean done = Math.abs(moved - change) < Math.abs(change) / 2;
+            if (!unchanged && !done) {
+                throw e;
+            }
+            logger.log(Level.WARNING, "The economy failed on a " + what + " of " + Math.abs(change) + " for "
+                    + player.getName() + " (" + player.getUniqueId() + "); going by their balance, the money "
+                    + (done ? "moved." : "did not move."), e);
+            return done;
+        }
+    }
+
+    private double balanceOrNaN(OfflinePlayer player) {
+        try {
+            return economy.balance(player);
+        } catch (RuntimeException | LinkageError e) {
+            return Double.NaN;
+        }
+    }
+
+    /**
+     * Format a bazaar price. Not the economy's own format: many print whole coins, which hides the
      * spread on cheap goods. Two decimals below 100, whole coins above.
      */
     public String formatPrice(double amount) {
@@ -80,15 +106,8 @@ public final class VaultHook {
         return String.format("%,.0f", amount);
     }
 
-    // the economy last named in the log, so a provider is announced once and again only when it changes
-    private Economy announced;
-
-    private void announce(RegisteredServiceProvider<Economy> rsp) {
-        Economy found = rsp == null ? null : rsp.getProvider();
-        if (found != null && found != announced) {
-            announced = found;
-            JavaPlugin.getProvidingPlugin(getClass()).getLogger()
-                    .info("Using Vault economy '" + found.getName() + "' from " + rsp.getPlugin().getName() + ".");
-        }
+    /** The economy's own text, with the decimals written out where it would hide them. */
+    public String format(double amount) {
+        return economy.format(Math.round(amount * 100) / 100.0);
     }
 }

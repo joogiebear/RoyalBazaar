@@ -99,6 +99,7 @@ public interface BazaarMarket {
     /**
      * Buys exactly {@code amount} into the player's inventory, or nothing: refused when it doesn't all fit,
      * or when the price at the moment of buying is above {@code maxCost} (pass the figure the player saw).
+     * The charge is then rounded up to the economy's smallest unit.
      */
     CompletableFuture<Trade> buy(Player player, String id, long amount, double maxCost);
 
@@ -154,6 +155,7 @@ public interface BazaarMarket {
     /** Frozen: trades refused and price held on every server until unfrozen. */
     CompletableFuture<Boolean> setFrozen(CommandSender sender, String id, boolean frozen);
 
-    /** Reloads config, categories and menus, like {@code /bazaar reload}. False without permission. */
+    /** Reloads config, categories and menus, like {@code /bazaar reload}. False without permission
+     * or when a file could not be read; the version from before then stays in use. */
     boolean reload(CommandSender sender);
 }

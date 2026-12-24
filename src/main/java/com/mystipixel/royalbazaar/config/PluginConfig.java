@@ -1,7 +1,10 @@
 package com.mystipixel.royalbazaar.config;
 
-import com.mystipixel.royalbazaar.hooks.RoyalMayorsBridge;
+import com.mystipixel.royalcommon.config.BadYamlException;
+import com.mystipixel.royalcommon.config.ConfigFile;
+import org.bukkit.Bukkit;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -10,6 +13,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -24,24 +28,41 @@ public final class PluginConfig {
 
     static final double DEFAULT_MIN_SPREAD = 0.5;
 
-    private final JavaPlugin plugin;
+    private static final String MAYORS = "RoyalMayors";
 
-    public PluginConfig(JavaPlugin plugin) {
+    private final JavaPlugin plugin;
+    private final ConfigFile config;
+    private final YamlFiles files;
+
+    /** @throws BadYamlException when config.yml can't be read; the plugin must not start on the defaults then */
+    public PluginConfig(JavaPlugin plugin) throws BadYamlException {
         this.plugin = plugin;
-        plugin.saveDefaultConfig();
+        this.config = ConfigFile.of(plugin, "config.yml").build();
+        this.files = new YamlFiles(plugin.getDataFolder(), plugin::getResource, plugin.getLogger());
+        config.load();
         writeDefaultCategories();
     }
 
-    public void reload() {
-        plugin.reloadConfig();
+    /** Reads config.yml again. Returns what is wrong with it, the values from before then staying in use, or null. */
+    public String reload() {
+        return config.reload().problem();
+    }
+
+    public FileConfiguration yaml() {
+        return config.yaml();
+    }
+
+    /** Reads the plugin's other YAML files. */
+    public YamlFiles files() {
+        return files;
     }
 
     public long tickIntervalTicks() {
-        return Math.max(20L, plugin.getConfig().getLong("engine.tick-interval-seconds", 60L) * 20L);
+        return Math.max(20L, config.yaml().getLong("engine.tick-interval-seconds", 60L) * 20L);
     }
 
     public long historyIntervalTicks() {
-        return Math.max(20L, plugin.getConfig().getLong("engine.history-interval-seconds", 300L) * 20L);
+        return Math.max(20L, config.yaml().getLong("engine.history-interval-seconds", 300L) * 20L);
     }
 
     public long historyIntervalMs() {
@@ -54,32 +75,32 @@ public final class PluginConfig {
 
     /** How often prices changed by another server are picked up. 0 or less turns the check off. */
     public long refreshTicks() {
-        return Math.max(0L, plugin.getConfig().getLong("storage.refresh-seconds", 5L) * 20L);
+        return Math.max(0L, config.yaml().getLong("storage.refresh-seconds", 5L) * 20L);
     }
 
     /** This server's name in the shared database; blank means a generated one kept in server-id.txt. */
     public String serverId() {
-        return plugin.getConfig().getString("storage.server-id", "");
+        return config.yaml().getString("storage.server-id", "");
     }
 
     /** Days of price history to keep. 0 or less disables pruning (keep everything). */
     public int historyRetentionDays() {
-        return plugin.getConfig().getInt("engine.history-retention-days", 30);
+        return config.yaml().getInt("engine.history-retention-days", 30);
     }
 
     public double emaAlpha() {
-        return plugin.getConfig().getDouble("engine.trend-ema-alpha", 0.2);
+        return config.yaml().getDouble("engine.trend-ema-alpha", 0.2);
     }
 
     /** Category that {@code /bazaar} opens directly; null means the first configured category. */
     public String defaultCategory() {
-        String id = plugin.getConfig().getString("default-category", "");
+        String id = config.yaml().getString("default-category", "");
         return id == null || id.isBlank() ? null : id;
     }
 
     /** Keep items EcoShop also trades inside EcoShop's buy/sell bracket (see CategoryConfig). */
     public boolean npcArbitrageGuard() {
-        return plugin.getConfig().getBoolean("trading.npc-arbitrage-guard", true);
+        return config.yaml().getBoolean("trading.npc-arbitrage-guard", true);
     }
 
     /** Unlist items whose EcoShop prices leave no arbitrage-free range, instead of listing them unguarded. */
@@ -89,7 +110,7 @@ public final class PluginConfig {
 
     // keep | skip; anything else is reported by ConfigValidator and treated as keep
     public String npcArbitrageConflict() {
-        return plugin.getConfig().getString("trading.npc-arbitrage-conflict", "keep").trim().toLowerCase(Locale.ROOT);
+        return config.yaml().getString("trading.npc-arbitrage-conflict", "keep").trim().toLowerCase(Locale.ROOT);
     }
 
     /**
@@ -97,7 +118,7 @@ public final class PluginConfig {
      * of it. In (0, 1]; zero, negative or unreadable falls back to 0.5 and above 1 to 1 (ConfigValidator warns).
      */
     public double minSpreadMultiplier() {
-        return minSpreadMultiplier(plugin.getConfig().getDouble("trading.min-spread-multiplier", DEFAULT_MIN_SPREAD));
+        return minSpreadMultiplier(config.yaml().getDouble("trading.min-spread-multiplier", DEFAULT_MIN_SPREAD));
     }
 
     static double minSpreadMultiplier(double raw) {
@@ -112,18 +133,23 @@ public final class PluginConfig {
      * and the EcoShop guard stays exactly as configured; with it, the guard is built for the lowest spread.
      */
     public double guardSpreadMultiplier() {
-        return RoyalMayorsBridge.installed() ? minSpreadMultiplier() : 1.0;
+        return mayorsInstalled() ? minSpreadMultiplier() : 1.0;
+    }
+
+    /** Whether RoyalMayors is on the server, enabled or not yet. */
+    public static boolean mayorsInstalled() {
+        return Bukkit.getPluginManager().getPlugin(MAYORS) != null;
     }
 
     /** Largest quantity one buy may request. 0 or less means no limit. */
     public long maxOrder() {
-        return plugin.getConfig().getLong("trading.max-order", 2304L);
+        return config.yaml().getLong("trading.max-order", 2304L);
     }
 
     /** Data namespaces ignored when deciding whether a sold stack is the plain vanilla item. */
     public Set<String> ignoredDataNamespaces() {
         Set<String> namespaces = new HashSet<>();
-        for (String namespace : plugin.getConfig().getStringList("trading.ignored-data-namespaces")) {
+        for (String namespace : config.yaml().getStringList("trading.ignored-data-namespaces")) {
             namespaces.add(namespace.trim().toLowerCase(Locale.ROOT));
         }
         return namespaces;
@@ -131,32 +157,44 @@ public final class PluginConfig {
 
     /** What to do when a buy can't fully fit in the player's inventory: refund | drop | partial. */
     public String inventoryFullPolicy() {
-        return plugin.getConfig().getString("trading.inventory-full", "refund").toLowerCase();
+        return config.yaml().getString("trading.inventory-full", "refund").toLowerCase();
     }
 
     public ConfigurationSection storageSection() {
-        ConfigurationSection s = plugin.getConfig().getConfigurationSection("storage");
-        return s != null ? s : plugin.getConfig().createSection("storage");
+        ConfigurationSection s = config.yaml().getConfigurationSection("storage");
+        return s != null ? s : config.yaml().createSection("storage");
     }
 
     /** Every {@code categories/*.yml}, ordered by {@code slot}. */
     public List<CategoryConfig> loadCategories() {
         List<CategoryConfig> out = new ArrayList<>();
         File dir = new File(plugin.getDataFolder(), "categories");
-        File[] files = dir.listFiles((d, n) -> n.toLowerCase().endsWith(".yml"));
-        if (files == null) {
+        File[] found = dir.listFiles((d, n) -> n.toLowerCase().endsWith(".yml"));
+        if (found == null) {
             plugin.getLogger().warning("No categories/ folder found.");
             return out;
         }
         double minSpreadMultiplier = guardSpreadMultiplier();
-        for (File file : files) {
+        for (File file : found) {
             String id = file.getName().substring(0, file.getName().length() - 4);
-            YamlConfiguration cfg = YamlConfiguration.loadConfiguration(file);
+            YamlConfiguration cfg = files.readOwn("categories/" + file.getName());
+            if (cfg == null) {
+                continue;
+            }
             out.add(CategoryConfig.load(id, cfg, plugin.getLogger(), npcArbitrageGuard(),
                     skipNpcArbitrageConflicts(), minSpreadMultiplier));
         }
         out.sort((a, b) -> Integer.compare(a.slot(), b.slot()));
         return out;
+    }
+
+    /** How long a stopping server waits for trades in progress: past one lock wait, short of a hung shutdown. */
+    public Duration shutdownWait(boolean mysql) {
+        if (!mysql) {
+            return Duration.ofSeconds(10);
+        }
+        int lockWait = yaml().getInt("storage.mysql.lock-wait-seconds", 10);
+        return Duration.ofSeconds(Math.clamp(lockWait + 5L, 15, 60));
     }
 
     private void writeDefaultCategories() {

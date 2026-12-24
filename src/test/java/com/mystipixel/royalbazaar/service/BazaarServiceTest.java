@@ -5,7 +5,9 @@ import com.mystipixel.royalbazaar.data.BazaarDatabase;
 import com.mystipixel.royalbazaar.hooks.*;
 import com.mystipixel.royalbazaar.market.*;
 import com.mystipixel.royalbazaar.message.MessageManager;
+import com.mystipixel.royalcommon.hooks.SkyblockSave;
 import com.mystipixel.royalcommon.storage.DbExecutor;
+import com.mystipixel.royalcommon.storage.MainQueue;
 import org.bukkit.Server;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
@@ -54,9 +56,9 @@ class BazaarServiceTest {
     private final ItemMeta customMetadata = mock(ItemMeta.class);
     private final MarketItem item = new MarketItem("ecoitem:test", "test", null, "Custom item",
             100, 0.05, 1000, 0.01, 1, 1000, TradeMode.BOTH);
-    private final MainQueue main = new MainQueue(task -> { });
+    private final MainQueue main = new MainQueue(task -> { }, LOG);
     private final Server server = mock(Server.class);
-    private final InventorySaver saver = mock(InventorySaver.class);
+    private final SkyblockSave saver = mock(SkyblockSave.class);
 
     @TempDir
     Path dir;
@@ -75,6 +77,8 @@ class BazaarServiceTest {
         PriceRefresher prices = new PriceRefresher(market, database, db);
         service = new BazaarService(market, database, db, prices, vault, eco, guard, config, messages, LOG,
                 id -> 1.0, saver);
+        when(vault.charge(anyDouble())).thenAnswer(i -> i.getArgument(0));
+        when(vault.payout(anyDouble())).thenAnswer(i -> i.getArgument(0));
         when(messages.get(anyString(), anyString())).thenAnswer(i -> i.getArgument(1));
         when(market.get(item.id())).thenReturn(item);
         when(player.getInventory()).thenReturn(inventory);
@@ -222,14 +226,14 @@ class BazaarServiceTest {
     void completedSaleSavesTheSellersInventory() {
         when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
         assertTrue(await(service.sell(player, item.id(), 8)).ok());
-        verify(saver).save(player);
+        verify(saver).saveNowAsync(player.getUniqueId());
     }
 
     @Test
     void refusedSaleDoesNotSave() {
         when(vault.deposit(eq(player), anyDouble())).thenReturn(false);
         assertFalse(await(service.sell(player, item.id(), 8)).ok());
-        verify(saver, never()).save(any());
+        verify(saver, never()).saveNowAsync(any());
     }
 
     @Test
@@ -237,18 +241,18 @@ class BazaarServiceTest {
         when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
         var result = await(service.sellAll(player, List.of(item)));
         assertEquals(1, result.distinctItems());
-        verify(saver, times(1)).save(player);
+        verify(saver, times(1)).saveNowAsync(player.getUniqueId());
         // a later single sale still saves on its own
         storage.set(new ItemStack[] { stack(5, customMetadata), null, null });
         assertTrue(await(service.sell(player, item.id(), 5)).ok());
-        verify(saver, times(2)).save(player);
+        verify(saver, times(2)).saveNowAsync(player.getUniqueId());
     }
 
     @Test
     void sellAllThatSoldNothingDoesNotSave() {
         when(vault.deposit(eq(player), anyDouble())).thenReturn(false);
         assertTrue(await(service.sellAll(player, List.of(item))).soldNothing());
-        verify(saver, never()).save(any());
+        verify(saver, never()).saveNowAsync(any());
     }
 
     @Test
@@ -281,7 +285,7 @@ class BazaarServiceTest {
         doReturn(100).when(eco).countHeld(player, item.id());
         assertEquals(TradeResult.Status.INSUFFICIENT_ITEMS,
                 await(service.sell(player, item.id(), 100)).status());
-        verifyNoInteractions(vault);
+        verify(vault, never()).deposit(any(), anyDouble());
         verify(inventory, never()).setStorageContents(any());
         assertNoSaleRecorded();
     }
@@ -320,7 +324,7 @@ class BazaarServiceTest {
         when(guard.allow(eq(player), eq(TradeSide.SELL), eq(item.id()), anyLong(), anyDouble()))
                 .thenReturn(false);
         assertEquals(TradeResult.Status.REJECTED_BY_GUARD, await(service.sell(player, item.id(), 8)).status());
-        verifyNoInteractions(vault);
+        verify(vault, never()).deposit(any(), anyDouble());
         verify(inventory, never()).setStorageContents(any());
         assertNoSaleRecorded();
     }
@@ -563,7 +567,7 @@ class BazaarServiceTest {
     @Test
     void buyOfAnItemThatNoLongerResolvesIsRefusedNotThrown() {
         when(guard.allow(any(), any(), anyString(), anyLong(), anyDouble())).thenReturn(true);
-        when(eco.resolve(item.id(), 1)).thenReturn(null);
+        when(eco.create(item.id(), 1)).thenReturn(null);
         TradeResult result = await(service.buy(player, item.id(), 5));
         assertEquals(TradeResult.Status.DISABLED, result.status());
         verifyNoInteractions(vault);
@@ -585,6 +589,7 @@ class BazaarServiceTest {
         ItemStack prototype = mock(ItemStack.class);
         when(prototype.getMaxStackSize()).thenReturn(64);
         when(eco.resolve(eq(item.id()), anyInt())).thenReturn(prototype);
+        when(eco.create(eq(item.id()), anyInt())).thenReturn(prototype);
         when(guard.allow(eq(player), eq(TradeSide.BUY), eq(item.id()), anyLong(), anyDouble())).thenReturn(true);
         when(vault.has(eq(player), anyDouble())).thenReturn(true);
         when(vault.withdraw(eq(player), anyDouble())).thenReturn(true);
@@ -689,7 +694,7 @@ class BazaarServiceTest {
         verify(vault).withdraw(player, cost);
         verify(vault, never()).deposit(any(), anyDouble());
         verify(inventory).addItem(any(ItemStack[].class));
-        verify(saver).save(player);
+        verify(saver).saveNowAsync(player.getUniqueId());
     }
 
     @Test
@@ -905,7 +910,7 @@ class BazaarServiceTest {
             await(db.submit("wait for the returns", () -> null));
         }
         verify(inventory).addItem(kept);
-        verify(saver).save(player);
+        verify(saver).saveNowAsync(player.getUniqueId());
     }
 
     @Test
@@ -1002,5 +1007,45 @@ class BazaarServiceTest {
         assertEquals("-", onlySell.get("rbazaar_group_max_buy"));
         var mixed = service.groupPlaceholders(cat, group, List.of(sellOnly, buyOnly));
         assertEquals(Double.toString(PricingEngine.buyPrice(buyOnly)), mixed.get("rbazaar_group_min_buy"));
+    }
+
+    // a listing accepts plain and RoyalItems-dressed stacks alike, but delivered items merge with one kind only
+    @Test
+    void onlyStacksTheDeliveryMergesWithCountAsSpace() {
+        readyToBuy(TradeMode.BOTH);
+        ItemStack delivered = eco.create(item.id(), 1);
+        ItemStack mergeable = stack(10, customMetadata);
+        ItemStack accepted = stack(10, customMetadata);
+        when(delivered.isSimilar(mergeable)).thenReturn(true);
+        org.bukkit.Material type = mock(org.bukkit.Material.class);
+        when(accepted.getType()).thenReturn(type);
+        when(mergeable.getType()).thenReturn(type);
+        storage.set(new ItemStack[] { accepted, mergeable });
+        assertTrue(eco.matches(item.id(), accepted));
+        assertEquals(54, service.room(player, item.id()));
+        when(config.inventoryFullPolicy()).thenReturn("refund");
+        assertEquals(TradeResult.Status.INVENTORY_FULL, await(service.buy(player, item.id(), 55)).status());
+        verify(vault, never()).withdraw(any(), anyDouble());
+    }
+
+    @Test
+    void chargesAndPaymentsAreRoundedBeforeAnythingMoves() {
+        readyToBuy(TradeMode.BOTH);
+        when(vault.charge(anyDouble())).thenAnswer(i -> Math.ceil(i.getArgument(0)));
+        when(vault.payout(anyDouble())).thenAnswer(i -> Math.floor(i.getArgument(0)));
+        assertEquals(103, await(service.buy(player, item.id(), 1)).total());
+        verify(vault).withdraw(player, 103);
+        storage.set(new ItemStack[] { stack(5, customMetadata) });
+        assertEquals(97, await(service.sell(player, item.id(), 1)).total());
+        verify(vault).deposit(player, 97);
+    }
+
+    @Test
+    void aSaleTheEconomyCannotPayForKeepsTheItems() throws SQLException {
+        when(vault.payout(anyDouble())).thenReturn(0.0);
+        assertEquals(TradeResult.Status.INSUFFICIENT_ITEMS, await(service.sell(player, item.id(), 1)).status());
+        assertEquals(14, heldCustom());
+        verify(vault, never()).deposit(any(), anyDouble());
+        assertNoSaleRecorded();
     }
 }

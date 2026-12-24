@@ -6,7 +6,6 @@ import com.mystipixel.royalbazaar.data.BazaarDatabase;
 import com.mystipixel.royalbazaar.data.BazaarDatabase.TradeOutcome;
 import com.mystipixel.royalbazaar.hooks.EconGuardHook;
 import com.mystipixel.royalbazaar.hooks.EcoHook;
-import com.mystipixel.royalbazaar.hooks.InventorySaver;
 import com.mystipixel.royalbazaar.hooks.VaultHook;
 import com.mystipixel.royalbazaar.market.Curve;
 import com.mystipixel.royalbazaar.market.MarketItem;
@@ -18,6 +17,7 @@ import com.mystipixel.royalbazaar.market.TradeResult;
 import com.mystipixel.royalbazaar.market.TradeSide;
 import com.mystipixel.royalbazaar.message.MessageManager;
 import com.mystipixel.royalcommon.storage.BusyGuard;
+import com.mystipixel.royalcommon.hooks.SkyblockSave;
 import com.mystipixel.royalcommon.storage.DbExecutor;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
@@ -67,7 +67,7 @@ public final class BazaarService {
     // RoyalMayors' bazaar_spread multiplier for a player, 1.0 without it; read on the main thread only
     private final ToDoubleFunction<UUID> spreadModifier;
     private volatile TradeGate gate = TradeGate.OPEN;
-    private final InventorySaver saver;
+    private final SkyblockSave saver;
     // one trade (or sell-all run) per player at a time, so a double click can't spend the same quote twice
     private final BusyGuard<UUID> busy = new BusyGuard<>();
     private volatile boolean closed;
@@ -86,13 +86,13 @@ public final class BazaarService {
                          VaultHook vault, EcoHook eco, EconGuardHook guard, PluginConfig config,
                          MessageManager messages, Logger logger, ToDoubleFunction<UUID> spreadModifier) {
         this(market, database, db, prices, vault, eco, guard, config, messages, logger, spreadModifier,
-                new InventorySaver(logger));
+                new SkyblockSave(logger));
     }
 
     public BazaarService(MarketManager market, BazaarDatabase database, DbExecutor db, PriceRefresher prices,
                          VaultHook vault, EcoHook eco, EconGuardHook guard, PluginConfig config,
                          MessageManager messages, Logger logger, ToDoubleFunction<UUID> spreadModifier,
-                         InventorySaver saver) {
+                         SkyblockSave saver) {
         this.market = market;
         this.database = database;
         this.db = db;
@@ -165,7 +165,8 @@ public final class BazaarService {
 
     /**
      * Extra conditions on a buy. {@code markup} multiplies the price (the extra goes to nobody);
-     * {@code maxCost} refuses the buy as a moved price when the charge would be higher; {@code exact} refuses
+     * {@code maxCost} refuses the buy as a moved price when the charge would be higher, before rounding up to the
+     * economy's smallest unit; {@code exact} refuses
      * rather than fill part of the order or drop items when the inventory can't hold them all.
      */
     public record BuyTerms(double markup, double maxCost, boolean exact) {
@@ -198,7 +199,7 @@ public final class BazaarService {
         if (maxOrder > 0 && amount > maxOrder) {
             return -1;
         }
-        return PricingEngine.buyCost(item, amount);
+        return vault.charge(PricingEngine.buyCost(item, amount));
     }
 
     /**
@@ -210,7 +211,7 @@ public final class BazaarService {
         if (item == null || amount <= 0 || !item.tradeMode().allows(TradeSide.SELL) || item.frozen()) {
             return -1;
         }
-        return PricingEngine.sellProceeds(item, amount);
+        return vault.payout(PricingEngine.sellProceeds(item, amount));
     }
 
     /** How many of {@code itemId} the player carries, counted as a sell counts them. */
@@ -220,8 +221,8 @@ public final class BazaarService {
 
     /** How many more of {@code itemId} fit in the player's inventory; 0 when the item can't be built. */
     public long room(Player player, String itemId) {
-        ItemStack prototype = eco.resolve(itemId, 1);
-        return prototype == null ? 0 : spaceFor(player, itemId, prototype.getMaxStackSize(), Integer.MAX_VALUE);
+        ItemStack prototype = eco.create(itemId, 1);
+        return prototype == null ? 0 : spaceFor(player, prototype, Integer.MAX_VALUE);
     }
 
     /** The listed item {@code stack} is one of, or null. Scans every listing, so don't call it per tick. */
@@ -325,7 +326,7 @@ public final class BazaarService {
         }
         // clamp before pricing so cost and the (int) delivery below describe the same quantity
         amount = Math.min(amount, Integer.MAX_VALUE);
-        ItemStack prototype = eco.resolve(itemId, 1);
+        ItemStack prototype = eco.create(itemId, 1);
         if (prototype == null) {
             return failed(TradeResult.Status.DISABLED, TradeSide.BUY, itemId,
                     messages.get("trade.reasons.unavailable", "This item is currently unavailable."));
@@ -333,13 +334,14 @@ public final class BazaarService {
 
         Curve curve = curveFor(item, player);
         double quoted = item.mid();
-        double cost = PricingEngine.buyCost(curve, quoted, amount) * terms.markup();
+        double price = PricingEngine.buyCost(curve, quoted, amount) * terms.markup();
         // relative slack so a caller passing back the exact figure it quoted isn't refused over rounding
         // written as a negated <= so a maxCost that is not a number refuses the buy instead of lifting the cap
-        if (!(cost <= terms.maxCost() * (1 + 1e-9))) {
+        if (!(price <= terms.maxCost() * (1 + 1e-9))) {
             return failed(TradeResult.Status.PRICE_MOVED, TradeSide.BUY, itemId,
                     messages.get("trade.reasons.price-moved", "The price just changed. Check it and try again."));
         }
+        double cost = vault.charge(price);
         if (!guard.allow(player, TradeSide.BUY, itemId, amount, cost)) {
             return failed(TradeResult.Status.REJECTED_BY_GUARD, TradeSide.BUY, itemId,
                     messages.get("trade.reasons.blocked", "Trade blocked."));
@@ -350,7 +352,7 @@ public final class BazaarService {
         }
 
         int maxStack = prototype.getMaxStackSize();
-        int fits = spaceFor(player, itemId, maxStack, (int) amount);
+        int fits = spaceFor(player, prototype, (int) amount);
         long fill = amount;
         if (fits < amount && terms.exact()) {
             return failed(TradeResult.Status.INVENTORY_FULL, TradeSide.BUY, itemId,
@@ -371,7 +373,8 @@ public final class BazaarService {
                     messages.get("trade.reasons.inventory-full", "Inventory full."));
         }
 
-        double charge = fill == amount ? cost : PricingEngine.buyCost(curve, quoted, fill) * terms.markup();
+        double charge = fill == amount ? cost
+                : vault.charge(PricingEngine.buyCost(curve, quoted, fill) * terms.markup());
         if (!vault.withdraw(player, charge)) {
             return failed(TradeResult.Status.INSUFFICIENT_FUNDS, TradeSide.BUY, itemId,
                     messages.get("trade.reasons.payment-failed", "Payment failed."));
@@ -408,7 +411,7 @@ public final class BazaarService {
         }
         giveItems(buyer, itemId, maxStack, (int) qty);
         // so a crash before the next autosave can't keep the money paid and lose the items, or the reverse
-        saver.save(buyer);
+        saver.saveNowAsync(buyer.getUniqueId());
         recordLocally(buyer, itemId, TradeSide.BUY, qty, charge);
         return CompletableFuture.completedFuture(TradeResult.ok(TradeSide.BUY, itemId, qty, charge));
     }
@@ -633,7 +636,11 @@ public final class BazaarService {
         long fill = amount;
         Curve curve = curveFor(item, player);
         double quoted = item.mid();
-        double proceeds = PricingEngine.sellProceeds(curve, quoted, fill);
+        double value = PricingEngine.sellProceeds(curve, quoted, fill);
+        double proceeds = vault.payout(value);
+        if (proceeds <= 0 && value > 0) {
+            return worthNothing(itemId);
+        }
         if (!guard.allow(player, TradeSide.SELL, itemId, fill, proceeds)) {
             return failed(TradeResult.Status.REJECTED_BY_GUARD, TradeSide.SELL, itemId,
                     messages.get("trade.reasons.blocked", "Trade blocked."));
@@ -792,6 +799,12 @@ public final class BazaarService {
         }
     }
 
+    // an economy without decimals pays nothing for a few cheap items; selling them would just delete them
+    private CompletableFuture<TradeResult> worthNothing(String itemId) {
+        return failed(TradeResult.Status.INSUFFICIENT_ITEMS, TradeSide.SELL, itemId,
+                messages.get("trade.reasons.worth-nothing", "That is worth less than one coin. Sell more at once."));
+    }
+
     private CompletableFuture<TradeResult> startSell(Player player, String itemId, long amount) {
         MarketItem item = market.get(itemId);
         if (item == null) {
@@ -818,7 +831,11 @@ public final class BazaarService {
         long fill = Math.min(amount, held); // amount == Long.MAX_VALUE for "sell all"
         Curve curve = curveFor(item, player);
         double quoted = item.mid();
-        double proceeds = PricingEngine.sellProceeds(curve, quoted, fill);
+        double value = PricingEngine.sellProceeds(curve, quoted, fill);
+        double proceeds = vault.payout(value);
+        if (proceeds <= 0 && value > 0) {
+            return worthNothing(itemId);
+        }
 
         if (!guard.allow(player, TradeSide.SELL, itemId, fill, proceeds)) {
             return failed(TradeResult.Status.REJECTED_BY_GUARD, TradeSide.SELL, itemId,
@@ -866,7 +883,7 @@ public final class BazaarService {
         if (seller != null) {
             // so a crash before the next autosave can't bring the sold items back; on RoyalSkyblock the saves of
             // a sell-all fold into one a second
-            saver.save(seller);
+            saver.saveNowAsync(seller.getUniqueId());
         }
         recordLocally(player, itemId, TradeSide.SELL, qty, proceeds);
         return CompletableFuture.completedFuture(TradeResult.ok(TradeSide.SELL, itemId, qty, proceeds));
@@ -967,7 +984,7 @@ public final class BazaarService {
                             current.getWorld().dropItemNaturally(current.getLocation(), drop);
                         }
                     }
-                    saver.save(current);
+                    saver.saveNowAsync(current.getUniqueId());
                     logger.info("Returned " + count + " item(s) to " + current.getName()
                             + " from a bazaar sale that was refused after they left.");
                     messages.send(current, "trade.returned-while-away",
@@ -1038,7 +1055,7 @@ public final class BazaarService {
         long high = capacity;
         while (low < high) {
             long mid = low + (high - low + 1) / 2;
-            if (PricingEngine.buyCost(curve, item.mid(), mid) <= balance) {
+            if (vault.charge(PricingEngine.buyCost(curve, item.mid(), mid)) <= balance) {
                 low = mid;
             } else {
                 high = mid - 1;
@@ -1047,12 +1064,14 @@ public final class BazaarService {
         return low;
     }
 
-    private int spaceFor(Player player, String itemId, int max, int wanted) {
+    // counts only stacks the delivered ones merge with, as addItem does; a listing accepts more than that
+    private int spaceFor(Player player, ItemStack prototype, int wanted) {
+        int max = prototype.getMaxStackSize();
         int space = 0;
         for (ItemStack stack : player.getInventory().getStorageContents()) {
             if (stack == null || stack.getType().isAir()) {
                 space += max;
-            } else if (eco.matches(itemId, stack)) {
+            } else if (prototype.isSimilar(stack)) {
                 space += Math.max(0, max - stack.getAmount());
             }
             if (space >= wanted) {
@@ -1066,7 +1085,7 @@ public final class BazaarService {
         int remaining = amount;
         while (remaining > 0) {
             int stackSize = Math.min(max, remaining);
-            ItemStack stack = eco.resolve(itemId, stackSize);
+            ItemStack stack = eco.create(itemId, stackSize);
             Map<Integer, ItemStack> overflow = player.getInventory().addItem(stack);
             for (ItemStack drop : overflow.values()) {
                 player.getWorld().dropItemNaturally(player.getLocation(), drop);
@@ -1128,10 +1147,10 @@ public final class BazaarService {
         p.put("rbazaar_buy_price", buyable ? vault.formatPrice(PricingEngine.buyPrice(curve, mid)) : unavailable);
         p.put("rbazaar_sell_price", sellable ? vault.formatPrice(PricingEngine.sellPrice(curve, mid)) : unavailable);
         p.put("rbazaar_spread_pct", String.format("%.1f", curve.spread() * 100));
-        p.put("rbazaar_buy_cost_1", buyable ? vault.formatPrice(PricingEngine.buyCost(curve, mid, 1)) : unavailable);
-        p.put("rbazaar_buy_cost_64", buyable ? vault.formatPrice(PricingEngine.buyCost(curve, mid, 64)) : unavailable);
-        p.put("rbazaar_sell_value_1", sellable ? vault.formatPrice(PricingEngine.sellProceeds(curve, mid, 1)) : unavailable);
-        p.put("rbazaar_sell_value_64", sellable ? vault.formatPrice(PricingEngine.sellProceeds(curve, mid, 64)) : unavailable);
+        p.put("rbazaar_buy_cost_1", buyable ? vault.formatPrice(vault.charge(PricingEngine.buyCost(curve, mid, 1))) : unavailable);
+        p.put("rbazaar_buy_cost_64", buyable ? vault.formatPrice(vault.charge(PricingEngine.buyCost(curve, mid, 64))) : unavailable);
+        p.put("rbazaar_sell_value_1", sellable ? vault.formatPrice(vault.payout(PricingEngine.sellProceeds(curve, mid, 1))) : unavailable);
+        p.put("rbazaar_sell_value_64", sellable ? vault.formatPrice(vault.payout(PricingEngine.sellProceeds(curve, mid, 64))) : unavailable);
         p.put("rbazaar_trade_mode", tradeModeLabel(item.tradeMode()));
         p.put("rbazaar_volume_24h", String.valueOf(item.volume().bought24h() + item.volume().sold24h()));
         p.put("rbazaar_change_24h", changePct(item));
@@ -1145,7 +1164,7 @@ public final class BazaarService {
             int held = eco.countHeld(viewer, item.id());
             p.put("rbazaar_held_amount", String.valueOf(held));
             p.put("rbazaar_sell_value_all", sellable
-                    ? vault.formatPrice(PricingEngine.sellProceeds(curve, mid, Math.max(1, held))) : unavailable);
+                    ? vault.formatPrice(vault.payout(PricingEngine.sellProceeds(curve, mid, Math.max(1, held)))) : unavailable);
         }
 
         // breadcrumb placeholders for product and buy menu titles
