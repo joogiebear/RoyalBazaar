@@ -21,6 +21,7 @@ import com.mystipixel.royalbazaar.hooks.EcoHook;
 import com.mystipixel.royalbazaar.hooks.EcoShopHook;
 import com.mystipixel.royalbazaar.hooks.SkyblockGate;
 import com.mystipixel.royalbazaar.hooks.VaultHook;
+import com.mystipixel.royalbazaar.market.Curve;
 import com.mystipixel.royalbazaar.market.MarketItem;
 import com.mystipixel.royalbazaar.market.MarketManager;
 import com.mystipixel.royalbazaar.market.TradeSide;
@@ -244,10 +245,11 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
 
     private void applyStats(Map<String, double[]> stats) {
         for (MarketItem item : market.all()) {
-            double[] row = stats.get(item.id());
+            Curve curve = item.curve();
+            double[] row = stats.get(curve.stateId());
             if (row != null) {
-                item.setWeekStats(row[0], row[1], row[2]);
-                item.setMidYesterday(row[3]);
+                item.setWeekStats(curve.fromStored(row[0]), curve.fromStored(row[1]), curve.fromStored(row[2]));
+                item.setMidYesterday(curve.fromStored(row[3]));
             }
         }
     }

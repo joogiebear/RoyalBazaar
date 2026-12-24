@@ -298,4 +298,20 @@ abstract class DatabaseScenarios {
         assertEquals(-15, flow.get(LOOSE.id()).net());
         assertTrue(a.flowSince(System.currentTimeMillis() + 1000).isEmpty());
     }
+
+    @Test
+    void tradesOfALinkedItemMoveTheSharedPriceAndAreLoggedUnderTheirOwnName() throws SQLException {
+        Curve bale = new Curve("minecraft:hay_block", 90, 0.05, WHEAT.elasticity() / 9, 0.02, 9, 900, 0,
+                new Curve.Link(WHEAT.id(), 9));
+        TradeOutcome sold = a.trade(bale, TradeSide.SELL, 2, 90, PLAYER, 170);
+        assertTrue(sold.ok());
+        assertEquals(WHEAT.id(), sold.row().id());
+        assertEquals(PricingEngine.midAfterSell(WHEAT, 10, 18), row(b, WHEAT).mid(), 1e-9);
+        assertEquals(170, a.flowSince(0).get("minecraft:hay_block").paidToPlayers());
+
+        a.undo(bale, TradeSide.SELL, 2, sold.logId());
+        assertEquals(10, row(b, WHEAT).mid(), 1e-9);
+        assertEquals(TradeOutcome.Status.PRICE_MOVED, a.trade(bale, TradeSide.BUY, 1, 10, PLAYER, 10).status(),
+                "a quote in wheat prices is not a quote for bales");
+    }
 }

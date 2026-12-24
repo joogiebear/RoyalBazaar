@@ -338,21 +338,21 @@ public final class BazaarDatabase {
             throws SQLException {
         long now = System.currentTimeMillis();
         return db.inTransaction(tx -> {
-            StateRow row = lockedRow(tx, curve.id());
+            StateRow row = lockedRow(tx, curve.stateId());
             if (row == null) {
                 return new TradeOutcome(TradeOutcome.Status.MISSING, null, 0);
             }
             if (row.frozen()) {
                 return new TradeOutcome(TradeOutcome.Status.FROZEN, row, 0);
             }
-            double fresh = curve.clamp(row.mid());
+            double fresh = curve.clamp(curve.fromStored(row.mid()));
             if (Math.abs(fresh - quotedMid) > tolerance(curve, quotedMid)) {
                 return new TradeOutcome(TradeOutcome.Status.PRICE_MOVED, row, 0);
             }
             double after = side == TradeSide.BUY
                     ? PricingEngine.midAfterBuy(curve, fresh, qty)
                     : PricingEngine.midAfterSell(curve, fresh, qty);
-            StateRow written = writeMid(tx, row, after, now);
+            StateRow written = writeMid(tx, row, curve.toStored(after), now);
             long logId = log(tx, player, curve.id(), side, qty, after, total, now);
             return new TradeOutcome(TradeOutcome.Status.OK, written, logId);
         });
@@ -369,15 +369,15 @@ public final class BazaarDatabase {
     public StateRow undo(Curve curve, TradeSide side, long qty, long logId) throws SQLException {
         long now = System.currentTimeMillis();
         return db.inTransaction(tx -> {
-            StateRow row = lockedRow(tx, curve.id());
+            StateRow row = lockedRow(tx, curve.stateId());
             if (row == null) {
                 return null;
             }
-            double fresh = curve.clamp(row.mid());
+            double fresh = curve.clamp(curve.fromStored(row.mid()));
             double back = side == TradeSide.BUY
                     ? PricingEngine.midAfterSell(curve, fresh, qty)
                     : PricingEngine.midAfterBuy(curve, fresh, qty);
-            StateRow written = writeMid(tx, row, back, now);
+            StateRow written = writeMid(tx, row, curve.toStored(back), now);
             try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM rb_transactions WHERE id = ?")) {
                 ps.setLong(1, logId);
                 ps.executeUpdate();

@@ -82,6 +82,12 @@ class BazaarServiceTest {
         when(vault.payout(anyDouble())).thenAnswer(i -> i.getArgument(0));
         when(messages.get(anyString(), anyString())).thenAnswer(i -> i.getArgument(1));
         when(market.get(item.id())).thenReturn(item);
+        doAnswer(i -> {
+            com.mystipixel.royalbazaar.market.StateRow row = i.getArgument(0);
+            MarketItem listed = market.get(row.id());
+            if (listed != null) listed.apply(row);
+            return null;
+        }).when(market).apply(any(com.mystipixel.royalbazaar.market.StateRow.class));
         when(player.getInventory()).thenReturn(inventory);
         UUID playerId = UUID.randomUUID();
         when(player.getUniqueId()).thenReturn(playerId);

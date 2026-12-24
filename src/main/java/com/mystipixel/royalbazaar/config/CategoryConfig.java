@@ -1,6 +1,7 @@
 package com.mystipixel.royalbazaar.config;
 
 import com.mystipixel.royalbazaar.hooks.EcoShopHook;
+import com.mystipixel.royalbazaar.market.Curve;
 import com.mystipixel.royalbazaar.market.MarketItem;
 import com.mystipixel.royalbazaar.market.TradeMode;
 import com.mystipixel.royalbazaar.market.TradeSide;
@@ -177,6 +178,14 @@ public final class CategoryConfig {
                 continue;
             }
 
+            if (is.contains("linked_to")) {
+                MarketItem linked = linkedItem(is, itemId, key, tradeMode);
+                if (linked != null) {
+                    out.add(linked);
+                }
+                continue;
+            }
+
             double base = resolveBase(is, itemId, shop, key);
             if (base <= 0) {
                 continue; // resolveBase already logged
@@ -230,6 +239,36 @@ public final class CategoryConfig {
             out.add(item);
         }
         return out;
+    }
+
+    // an item priced from another one; MarketManager fills in the curve once every category is read
+    private MarketItem linkedItem(ConfigurationSection is, String itemId, String key, TradeMode tradeMode) {
+        String target = is.getString("linked_to", "").trim();
+        double ratio = is.getDouble("ratio", 1.0);
+        double spread = is.getDouble("spread", defaults.spread());
+        String problem = target.isEmpty() ? "has an empty linked_to"
+                : !(ratio > 0) || Double.isInfinite(ratio) ? "has ratio " + ratio + "; it must be a positive number"
+                : tuningProblem(spread, 1, 0, 0, 1);
+        if (problem != null) {
+            logger.warning("[category " + id + "] item '" + key + "' " + problem + "; skipping.");
+            return null;
+        }
+        MarketItem item = new MarketItem(itemId, id, resolveGroup(is, key), is.getString("display", ""), 1, spread,
+                minSpread(spread, minSpreadMultiplier), 1, 0, 0, 1, tradeMode);
+        item.setPinnedSlot(slotOf(is));
+        item.setInSellAll(is.getBoolean("sell_all", defaults.sellAll()));
+        item.setWantedLink(new Curve.Link(target, ratio));
+        return item;
+    }
+
+    /**
+     * The part of {@code [floor, ceiling]}, in the linked item's own prices, that keeps it inside EcoShop's, or
+     * null when it should not be listed. The other items sharing the price are then held to it too.
+     */
+    public double[] linkedRange(EcoShopHook shop, MarketItem item, double floor, double ceiling) {
+        return npcArbitrageGuard
+                ? bracket(shop, item.id(), item.minSpread(), floor, ceiling, item.tradeMode(), item.id())
+                : new double[]{floor, ceiling};
     }
 
     // narrow [floor, ceiling] so mid·(1+spread/2) >= NPC sell and mid·(1-spread/2) <= NPC buy at every mid.

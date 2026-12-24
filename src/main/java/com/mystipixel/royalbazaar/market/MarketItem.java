@@ -39,6 +39,7 @@ public final class MarketItem {
 
     // grid position from config, or -1 to flow into the next free slot
     private int pinnedSlot = -1;
+    private Curve.Link wantedLink;
 
     // from config: gear and food can be left out of "sell all"
     private boolean inSellAll = true;
@@ -75,6 +76,38 @@ public final class MarketItem {
         this.emaShort = this.mid;
     }
 
+    /** This item with other limits; everything else, and its place in the menus, is the same. */
+    MarketItem withRange(double floor, double ceiling) {
+        return copy(basePrice, elasticity, reversionRate, floor, ceiling, null);
+    }
+
+    /**
+     * This item priced at {@code ratio} times {@code other}, now and after every trade in either. It takes the
+     * other's curve in its own units: a trade of n of this moves the shared price as n x ratio of the other would.
+     */
+    MarketItem linkedTo(MarketItem other, double ratio) {
+        return copy(other.basePrice * ratio, other.elasticity / ratio, other.reversionRate, other.floor * ratio,
+                other.ceiling * ratio, new Curve.Link(other.id, ratio));
+    }
+
+    private MarketItem copy(double base, double elasticity, double reversion, double floor, double ceiling,
+                            Curve.Link link) {
+        MarketItem copy = new MarketItem(id, categoryId, groupId, displayName, base, spread, minSpread, elasticity,
+                reversion, floor, ceiling, tradeMode);
+        copy.curve = copy.curve.withLink(link);
+        copy.pinnedSlot = pinnedSlot;
+        copy.inSellAll = inSellAll;
+        return copy;
+    }
+
+    /**
+     * What {@code linked_to} and {@code ratio} ask for, until {@link MarketManager} has found the other item.
+     * Null for an item with a price of its own.
+     */
+    Curve.Link wantedLink() { return wantedLink; }
+
+    public void setWantedLink(Curve.Link wantedLink) { this.wantedLink = wantedLink; }
+
     /**
      * Takes a row read from the database. Returns false and keeps the cache when the row is older than
      * what this item already has, e.g. a poll that read the row before this server's own trade landed.
@@ -98,8 +131,21 @@ public final class MarketItem {
         return true;
     }
 
+    /** Starts a linked item at the price it shares, until the row is read. */
+    void follow(MarketItem source) {
+        double ratio = curve.link().ratio();
+        this.version = -1;
+        apply(new StateRow(id, source.mid * ratio, source.midYesterday * ratio, source.frozen, source.version,
+                source.updatedAt));
+        setWeekStats(source.midWeekAgo * ratio, source.weekLow * ratio, source.weekHigh * ratio);
+    }
+
     /** Take over the cached state of the item this one replaces on reload, until its row is read again. */
     public void carryOver(MarketItem old) {
+        this.volume = old.volume;
+        if (curve.link() != null || old.curve.link() != null) {
+            return;     // its price comes from another row than before, whose version says nothing about this one
+        }
         this.mid = PricingEngine.clamp(old.mid, floor, ceiling);
         this.midYesterday = old.midYesterday;
         this.emaShort = old.emaShort;
@@ -109,7 +155,6 @@ public final class MarketItem {
         this.midWeekAgo = old.midWeekAgo;
         this.weekLow = old.weekLow;
         this.weekHigh = old.weekHigh;
-        this.volume = old.volume;
     }
 
     /** Whether "sell all" sells this item ({@code sell_all} in its category file). */
