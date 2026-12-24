@@ -64,6 +64,7 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
     // identifies the plugin, not the server, so it isn't configurable
     private static final int BSTATS_PLUGIN_ID = 32734;
     private static final String MAYORS_SPREAD_KEY = "bazaar_spread";
+    private static final String MAYORS_TAX_KEY = "bazaar_tax";
 
     private PluginConfig config;
     private com.mystipixel.royalbazaar.message.MessageManager messages;
@@ -130,6 +131,7 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         triggers.registerIfEnabled(getServer().getPluginManager().getPlugin(LibreforgeTriggers.LIBREFORGE));
 
         this.market = new MarketManager(getLogger());
+        market.setSellTax(config.sellTax());
         market.load(config.loadCategories(), config.emaAlpha(), ecoShop);
 
         this.database = new BazaarDatabase(getDataFolder(), config.storageSection(), getLogger());
@@ -178,6 +180,8 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
             getServer().getPluginManager().callEvent(event);
             return !event.isCancelled();
         });
+        service.taxModifier(player -> mayors.multiplier(player, MAYORS_TAX_KEY));
+        service.slowReads(engineDb);
         service.onTrade((player, side, itemId, amount, total) -> {
             getServer().getPluginManager().callEvent(
                     new BazaarTradeEvent(player, side == TradeSide.BUY, itemId, amount, total));
@@ -367,6 +371,7 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         eco.setIgnoredDataNamespaces(config.ignoredDataNamespaces());
         this.ecoShop = new EcoShopHook(getDataFolder().getParentFile(), getLogger());
         // surviving items keep their cached state until their rows are read again just below
+        market.setSellTax(config.sellTax());
         market.load(config.loadCategories(), config.emaAlpha(), ecoShop);
         prices.reloadAll();
         menus.reload();

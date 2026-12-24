@@ -55,6 +55,10 @@ trading:
   # spread (0.5 = half). Never 0, so a round trip always costs something. The EcoShop guard is worked
   # out for this lowest spread. 1.0 turns mayor spread discounts off. Ignored without RoyalMayors.
   min-spread-multiplier: 0.5
+  # Percent taken from every sale, on top of the spread. The coins go to nobody, so this removes money from
+  # the economy. Prices in the menus already have it taken off. With RoyalMayors, a perk on bazaar_tax can
+  # lower it for a player. 0 = no tax, at most 90. "/bazaar admin flow" shows how much the bazaar pays out.
+  sell-tax-percent: 0
   # Item data namespaces that do not make a stack special. A vanilla listing only buys the plain
   # item, and any plugin data normally disqualifies a stack. List the namespaces of plugins that only
   # annotate items (an anti-dupe ownership mark, for example "antidupepro"), so tagged stacks still sell.

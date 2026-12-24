@@ -29,8 +29,15 @@ public final class MarketManager {
     // small alpha = smoother trend arrow
     private double emaAlpha = 0.2;
 
+    private double sellTax;
+
     public MarketManager(Logger logger) {
         this.logger = logger;
+    }
+
+    /** The part of every sale that is taken as tax, 0 to under 1. Applies from the next {@link #load}. */
+    public void setSellTax(double sellTax) {
+        this.sellTax = sellTax;
     }
 
     /**
@@ -56,6 +63,7 @@ public final class MarketManager {
                             + " category '" + owner + "'; skipping the duplicate.");
                     continue;
                 }
+                fresh.setSellTax(sellTax);
                 MarketItem old = previous.get(fresh.id());
                 if (old != null) {
                     fresh.carryOver(old);

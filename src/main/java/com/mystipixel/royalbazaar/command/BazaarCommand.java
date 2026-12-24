@@ -138,9 +138,13 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
         if (args.length == 1 && sender instanceof Player player && menu() != null && menu().openAdmin(player)) {
             return;
         }
+        if (args.length >= 2 && args[1].equalsIgnoreCase("flow")) {
+            admin.flow(sender, args.length >= 3 ? args[2] : null);
+            return;
+        }
         if (args.length < 3) {
             plugin.messages().send(sender, "admin-usage",
-                    "&cUsage: /bazaar admin <set|freeze|unfreeze|reset> <item> [mid]");
+                    "&cUsage: /bazaar admin <set|freeze|unfreeze|reset|flow> <item> [mid]");
             return;
         }
         String item = args[2];
@@ -164,7 +168,7 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
             case "freeze" -> admin.setFrozen(sender, item, true);
             case "unfreeze" -> admin.setFrozen(sender, item, false);
             default -> plugin.messages().send(sender, "admin-usage",
-                    "&cUsage: /bazaar admin <set|freeze|unfreeze|reset> <item> [mid]");
+                    "&cUsage: /bazaar admin <set|freeze|unfreeze|reset|flow> <item> [mid]");
         }
     }
 
@@ -227,7 +231,7 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
             }
         } else if (args[0].equalsIgnoreCase("admin") && sender.hasPermission("royalbazaar.admin")) {
             if (args.length == 2) {
-                for (String verb : List.of("set", "freeze", "unfreeze", "reset")) {
+                for (String verb : List.of("set", "freeze", "unfreeze", "reset", "flow")) {
                     if (verb.startsWith(args[1].toLowerCase())) {
                         out.add(verb);
                     }

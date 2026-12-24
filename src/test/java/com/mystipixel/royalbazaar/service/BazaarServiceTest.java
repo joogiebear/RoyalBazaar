@@ -720,6 +720,21 @@ class BazaarServiceTest {
     }
 
     @Test
+    void aTaxedSalePaysAndQuotesTheTaxedPriceWithTheSellersPerk() {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        MarketItem taxed = org.mockito.Mockito.spy(item);
+        when(taxed.curve()).thenReturn(item.curve().withSellTax(0.2));
+        when(taxed.curveFor(1.0, 0.5)).thenReturn(item.curve().withSellTax(0.1));
+        when(market.get(item.id())).thenReturn(taxed);
+        service.taxModifier(id -> 0.5);
+        double untaxed = PricingEngine.sellProceeds(item, 14);
+        assertEquals(untaxed * 0.8, service.sellQuote(item.id(), 14), 1e-9, "no player, no perk");
+        TradeResult sold = await(service.sell(player, item.id(), 14));
+        assertEquals(untaxed * 0.9, sold.total(), 1e-9);
+        verify(vault).deposit(player, sold.total());
+    }
+
+    @Test
     void theSellAllPlanPricesWhatWouldBePaid() {
         when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
         var line = service.sellAllPlan(player, List.of(item)).getFirst();

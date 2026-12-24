@@ -23,7 +23,7 @@ no-categories: "&cThe bazaar has no categories configured."
 unknown-category: "&cUnknown category: {category}"
 
 # /bazaar admin. {old} and {new} are mid prices.
-admin-usage: "&cUsage: /bazaar admin <set|freeze|unfreeze|reset> <item> [mid]"
+admin-usage: "&cUsage: /bazaar admin <set|freeze|unfreeze|reset|flow> <item> [mid]"
 admin-set-usage: "&cUsage: /bazaar admin set <item> <mid>"
 admin-mid-positive: "&cThe mid must be a positive number."
 admin-set: "&aSet &f{item}&a mid: &e{old} &7-> &e{new}"
@@ -32,6 +32,10 @@ admin-set-clamped: "&aSet &f{item}&a mid: &e{old} &7-> &e{new} &7(clamped to thi
 admin-reset: "&aReset &f{item}&a to its base price: &e{old} &7-> &e{new}"
 admin-freeze: "&eFroze &f{item}&e on every server: trades refused, price held until you unfreeze it."
 admin-unfreeze: "&aUnfroze &f{item}&a: trading and reversion resumed."
+# /bazaar admin flow [item]. {sold} and {bought} are units, {paid} and {charged} coins, {net} coins created
+admin-flow-total: "&eLast 24 hours: &7players sold &f{sold} &7for &f{paid}&7 and bought &f{bought} &7for &f{charged}&7. Coins created: &e{net}"
+admin-flow-item: "&f{item}&7: sold &f{sold} &7for &f{paid}&7, bought &f{bought} &7for &f{charged}&7, coins created &e{net}"
+admin-flow-failed: "&cCould not read the trades. The console says why."
 # admin command on an item a reload just listed, before its price row is written
 admin-missing: "&cThe change to {item} was not saved. Try again in a moment."
 

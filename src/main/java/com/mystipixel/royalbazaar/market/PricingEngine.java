@@ -17,7 +17,7 @@ public final class PricingEngine {
     }
 
     public static double sellPrice(MarketItem i) {
-        return i.mid() * (1.0 - i.spread() / 2.0);
+        return sellPrice(i.curve(), i.mid());
     }
 
     public static double buyPrice(Curve c, double mid) {
@@ -25,7 +25,7 @@ public final class PricingEngine {
     }
 
     public static double sellPrice(Curve c, double mid) {
-        return mid * (1.0 - c.spread() / 2.0);
+        return mid * (1.0 - c.spread() / 2.0) * (1.0 - c.sellTax());
     }
 
     /**
@@ -51,7 +51,7 @@ public final class PricingEngine {
         return raw * (1.0 + c.spread() / 2.0);
     }
 
-    /** Total proceeds from selling {@code q} units at the current mid, less the sell-side spread. */
+    /** Total proceeds from selling {@code q} units at the current mid, less the sell-side spread and the sell tax. */
     public static double sellProceeds(MarketItem i, long q) {
         return sellProceeds(i.curve(), i.mid(), q);
     }
@@ -59,7 +59,7 @@ public final class PricingEngine {
     public static double sellProceeds(Curve c, double mid, long q) {
         double e = c.elasticity();
         double raw = e * mid * -Math.expm1(-q / e);        // E·mid·(1 − e^(−q/E))
-        return raw * (1.0 - c.spread() / 2.0);
+        return raw * (1.0 - c.spread() / 2.0) * (1.0 - c.sellTax());
     }
 
     public static double midAfterBuy(MarketItem i, long q) {

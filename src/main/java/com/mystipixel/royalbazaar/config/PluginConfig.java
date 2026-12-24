@@ -26,6 +26,7 @@ public final class PluginConfig {
 
     private static final String[] DEFAULT_CATEGORIES = {"farming.yml", "mining.yml", "combat.yml", "oddities.yml", "woods_fishes.yml"};
 
+    static final double MAX_SELL_TAX = 0.9;
     static final double DEFAULT_MIN_SPREAD = 0.5;
 
     private static final String MAYORS = "RoyalMayors";
@@ -149,6 +150,15 @@ public final class PluginConfig {
     /** Largest quantity one buy may request. 0 or less means no limit. */
     public long maxOrder() {
         return config.yaml().getLong("trading.max-order", 2304L);
+    }
+
+    /** {@code trading.sell-tax-percent} as a fraction, at most {@link #MAX_SELL_TAX}. */
+    public double sellTax() {
+        return sellTax(config.yaml().getDouble("trading.sell-tax-percent", 0));
+    }
+
+    static double sellTax(double percent) {
+        return percent > 0 ? Math.min(percent / 100.0, MAX_SELL_TAX) : 0;
     }
 
     /** Whether "sell all" shows what it is about to sell and waits for a click. */

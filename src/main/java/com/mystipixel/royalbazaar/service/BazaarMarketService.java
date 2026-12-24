@@ -2,6 +2,7 @@ package com.mystipixel.royalbazaar.service;
 
 import com.mystipixel.royalbazaar.api.BazaarMarket;
 import com.mystipixel.royalbazaar.config.CategoryConfig;
+import com.mystipixel.royalbazaar.data.BazaarDatabase;
 import com.mystipixel.royalbazaar.gui.GuiManager;
 import com.mystipixel.royalbazaar.gui.menu.ItemSpec;
 import com.mystipixel.royalbazaar.hooks.EcoHook;
@@ -19,6 +20,7 @@ import org.bukkit.inventory.ItemStack;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -36,6 +38,7 @@ import java.util.function.LongFunction;
 public final class BazaarMarketService implements BazaarMarket {
 
     public static final String PERMISSION = "royalbazaar.admin";
+    private static final int FLOW_ITEMS = 10;
     public static final String USE = "royalbazaar.use";
 
     private final MessageManager messages;
@@ -265,6 +268,51 @@ public final class BazaarMarketService implements BazaarMarket {
             }
             return true;
         });
+    }
+
+    /**
+     * {@code /bazaar admin flow}: how many coins the bazaar created and removed in the last 24 hours, for one
+     * item or, with a null id, in all and for the items that created the most.
+     */
+    public void flow(CommandSender sender, String id) {
+        MarketItem item = id == null ? null : item(sender, id);
+        if (id == null ? !allowed(sender) : item == null) {
+            return;
+        }
+        service.flowSince(System.currentTimeMillis() - 24L * 60 * 60 * 1000).whenComplete((flow, failure) -> {
+            if (failure != null) {
+                messages.send(sender, "admin-flow-failed", "&cCould not read the trades. The console says why.");
+                return;
+            }
+            if (item != null) {
+                flowItem(sender, item.id(), flow.getOrDefault(item.id(), BazaarDatabase.Flow.NONE));
+                return;
+            }
+            messages.send(sender, "admin-flow-total",
+                    "&eLast 24 hours: &7players sold &f{sold} &7for &f{paid}&7 and bought &f{bought} &7for &f{charged}&7. Coins created: &e{net}",
+                    flowValues("", flow.values().stream().reduce(BazaarDatabase.Flow.NONE, BazaarDatabase.Flow::plus)));
+            flow.entrySet().stream()
+                    .filter(entry -> entry.getValue().net() > 0)
+                    .sorted(Comparator.comparingDouble(entry -> -entry.getValue().net()))
+                    .limit(FLOW_ITEMS)
+                    .forEach(entry -> flowItem(sender, entry.getKey(), entry.getValue()));
+        });
+    }
+
+    private void flowItem(CommandSender sender, String id, BazaarDatabase.Flow flow) {
+        messages.send(sender, "admin-flow-item",
+                "&f{item}&7: sold &f{sold} &7for &f{paid}&7, bought &f{bought} &7for &f{charged}&7, coins created &e{net}",
+                flowValues(id, flow));
+    }
+
+    private static Map<String, String> flowValues(String id, BazaarDatabase.Flow flow) {
+        return Map.of(
+                "item", id,
+                "sold", String.format("%,d", flow.sold()),
+                "paid", fmt(flow.paidToPlayers()),
+                "bought", String.format("%,d", flow.bought()),
+                "charged", fmt(flow.paidByPlayers()),
+                "net", (flow.net() > 0 ? "+" : "") + fmt(flow.net()));
     }
 
     @Override
