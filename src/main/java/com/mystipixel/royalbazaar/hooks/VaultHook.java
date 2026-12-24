@@ -106,6 +106,13 @@ public class VaultHook {
         return String.format("%,.0f", amount);
     }
 
+    /** Format what a trade charges or pays: like {@link #formatPrice}, but never rounded to whole coins. */
+    public String formatTotal(double amount) {
+        double cents = Math.round(amount * 100) / 100.0;
+        return Math.abs(cents) >= 100 && cents == Math.rint(cents)
+                ? String.format("%,.0f", cents) : String.format("%,.2f", cents);
+    }
+
     /** The economy's own text, with the decimals written out where it would hide them. */
     public String format(double amount) {
         return economy.format(Math.round(amount * 100) / 100.0);

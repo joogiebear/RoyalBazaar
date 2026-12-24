@@ -1059,6 +1059,7 @@ class BazaarServiceTest {
 
     @Test
     void menuPlaceholdersShowTheModeAndHideTheTurnedOffPrices() {
+        when(vault.formatTotal(anyDouble())).thenAnswer(i -> Double.toString(i.getArgument(0)));
         when(vault.formatPrice(anyDouble())).thenAnswer(i -> Double.toString(i.getArgument(0)));
         var both = service.placeholders(item, player);
         assertEquals("&aBuy and sell", both.get("rbazaar_trade_mode"));
@@ -1082,6 +1083,7 @@ class BazaarServiceTest {
 
     @Test
     void groupBuyRangeLeavesOutSellOnlyItems() {
+        when(vault.formatTotal(anyDouble())).thenAnswer(i -> Double.toString(i.getArgument(0)));
         when(vault.formatPrice(anyDouble())).thenAnswer(i -> Double.toString(i.getArgument(0)));
         MarketItem sellOnly = new MarketItem("minecraft:rotten_flesh", "test", null, "",
                 1, 0.05, 1000, 0.01, 0.1, 10, TradeMode.SELL_ONLY);
@@ -1134,5 +1136,14 @@ class BazaarServiceTest {
         assertEquals(14, heldCustom());
         verify(vault, never()).deposit(any(), anyDouble());
         assertNoSaleRecorded();
+    }
+
+    // the confirm screen: items picked up while it is open were never agreed to
+    @Test
+    void sellAllWithAmountsSellsNoMoreThanThose() {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        assertEquals(10, await(service.sellAll(player, java.util.Map.of(item.id(), 10L))).units());
+        assertEquals(4, heldCustom());
+        assertEquals(4, await(service.sellAll(player, java.util.Map.of(item.id(), 10L))).units(), "fewer held than listed");
     }
 }

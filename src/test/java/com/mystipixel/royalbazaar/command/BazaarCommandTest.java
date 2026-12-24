@@ -119,7 +119,7 @@ class BazaarCommandTest {
                 10, 0.05, 1000, 0.02, 1, 100, TradeMode.BUY_ONLY));
         when(market.all()).thenReturn(all);
         when(service.config()).thenReturn(mock(com.mystipixel.royalbazaar.config.PluginConfig.class));
-        when(service.sellAll(eq(player), any())).thenReturn(
+        when(service.sellAll(eq(player), anyCollection())).thenReturn(
                 CompletableFuture.completedFuture(new BazaarService.SellAllResult(0, 0, 0, 0)));
         command().onCommand(player, null, "bazaar", new String[]{"sellall"});
         verify(service).sellAll(eq(player), argThat((Collection<MarketItem> scope) -> scope == all));

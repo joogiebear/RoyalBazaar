@@ -56,4 +56,13 @@ class VaultHookTest {
         when(economy.deposit(eq(player), anyDouble())).thenThrow(new IllegalStateException("not loaded"));
         assertThrows(IllegalStateException.class, () -> vault.deposit(player, 10));
     }
+
+    @Test
+    void totalsShowTheCentsThatPricesRoundAway() {
+        assertEquals("273", vault.formatPrice(272.95));
+        assertEquals("272.95", vault.formatTotal(272.95));
+        assertEquals("1,234.50", vault.formatTotal(1234.5));
+        assertEquals("900", vault.formatTotal(900));
+        assertEquals("5.00", vault.formatTotal(5));
+    }
 }

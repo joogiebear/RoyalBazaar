@@ -303,6 +303,11 @@ public final class BazaarService {
         return vault.formatPrice(amount);
     }
 
+    /** What a trade charges or pays, to the cent. */
+    public String formatTotal(double amount) {
+        return vault.formatTotal(amount);
+    }
+
     /** Completes on the main thread. */
     public CompletableFuture<TradeResult> sell(Player player, String itemId, long amount) {
         return guarded(player, TradeSide.SELL, itemId, () -> startSell(player, itemId, amount, 0));
@@ -605,18 +610,25 @@ public final class BazaarService {
      * main thread.
      */
     public CompletableFuture<SellAllResult> sellAll(Player player, Collection<MarketItem> scope) {
+        Map<String, Long> all = new LinkedHashMap<>();
+        for (MarketItem listed : scope) {
+            all.put(listed.id(), Long.MAX_VALUE);
+        }
+        return sellAll(player, all);
+    }
+
+    /** {@link #sellAll(Player, Collection)} for the items in {@code amounts}, at most that many of each. */
+    public CompletableFuture<SellAllResult> sellAll(Player player, Map<String, Long> amounts) {
         TradeResult refused = refuseStart(player, TradeSide.SELL, null);
         if (refused != null) {
             return CompletableFuture.completedFuture(new SellAllResult(0, 0, 0, 0, 0, refused));
         }
-        List<String> ids = new ArrayList<>();
-        for (MarketItem listed : scope) {
-            ids.add(listed.id());
-        }
         UUID owner = player.getUniqueId();
         int firstSlot = sellAllFrom();
         CompletableFuture<SellAllResult> run = CompletableFuture.completedFuture(new SellAllResult(0, 0, 0, 0));
-        for (String id : ids) {
+        for (Map.Entry<String, Long> line : new LinkedHashMap<>(amounts).entrySet()) {
+            String id = line.getKey();
+            long most = line.getValue();
             run = run.thenCompose(sofar -> {
                 // looked up again: the caller's collection can predate a reload that changed the mode
                 MarketItem item = market.get(id);
@@ -629,7 +641,7 @@ public final class BazaarService {
                 if (item == null || !inSellAll(item) || held(current, id, firstSlot) <= 0) {
                     return CompletableFuture.completedFuture(sofar);
                 }
-                return startSell(current, id, Long.MAX_VALUE, firstSlot).thenApply(sofar::plus);
+                return startSell(current, id, most, firstSlot).thenApply(sofar::plus);
             });
         }
         return run.handle((result, failure) -> {
@@ -1257,10 +1269,10 @@ public final class BazaarService {
         p.put("rbazaar_sell_price", sellable ? vault.formatPrice(PricingEngine.sellPrice(curve, mid)) : unavailable);
         p.put("rbazaar_spread_pct", String.format("%.1f", curve.spread() * 100));
         p.put("rbazaar_sell_tax_pct", String.format("%.1f", curve.sellTax() * 100));
-        p.put("rbazaar_buy_cost_1", buyable ? vault.formatPrice(vault.charge(PricingEngine.buyCost(curve, mid, 1))) : unavailable);
-        p.put("rbazaar_buy_cost_64", buyable ? vault.formatPrice(vault.charge(PricingEngine.buyCost(curve, mid, 64))) : unavailable);
-        p.put("rbazaar_sell_value_1", sellable ? vault.formatPrice(vault.payout(PricingEngine.sellProceeds(curve, mid, 1))) : unavailable);
-        p.put("rbazaar_sell_value_64", sellable ? vault.formatPrice(vault.payout(PricingEngine.sellProceeds(curve, mid, 64))) : unavailable);
+        p.put("rbazaar_buy_cost_1", buyable ? vault.formatTotal(vault.charge(PricingEngine.buyCost(curve, mid, 1))) : unavailable);
+        p.put("rbazaar_buy_cost_64", buyable ? vault.formatTotal(vault.charge(PricingEngine.buyCost(curve, mid, 64))) : unavailable);
+        p.put("rbazaar_sell_value_1", sellable ? vault.formatTotal(vault.payout(PricingEngine.sellProceeds(curve, mid, 1))) : unavailable);
+        p.put("rbazaar_sell_value_64", sellable ? vault.formatTotal(vault.payout(PricingEngine.sellProceeds(curve, mid, 64))) : unavailable);
         p.put("rbazaar_trade_mode", tradeModeLabel(item.tradeMode()));
         p.put("rbazaar_volume_24h", String.valueOf(item.volume().bought24h() + item.volume().sold24h()));
         p.put("rbazaar_change_24h", changePct(item));
@@ -1275,7 +1287,7 @@ public final class BazaarService {
             int held = eco.countHeld(viewer, item.id());
             p.put("rbazaar_held_amount", String.valueOf(held));
             p.put("rbazaar_sell_value_all", sellable
-                    ? vault.formatPrice(vault.payout(PricingEngine.sellProceeds(curve, mid, Math.max(1, held)))) : unavailable);
+                    ? vault.formatTotal(vault.payout(PricingEngine.sellProceeds(curve, mid, Math.max(1, held)))) : unavailable);
         }
 
         // breadcrumb placeholders for product and buy menu titles

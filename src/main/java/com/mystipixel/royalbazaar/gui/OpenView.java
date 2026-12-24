@@ -47,8 +47,8 @@ public final class OpenView {
 
     public void setHistory(List<BazaarDatabase.LoggedTrade> history) { this.history = history; }
 
-    /** What a sell-all screen covers. {@code shown} are the items it listed, the only ones a click sells. */
-    public record SellAllScope(String name, List<String> ids, List<String> shown) {
+    /** What a sell-all screen covers. {@code shown} is what it listed, item to amount: a click sells no more than that. */
+    public record SellAllScope(String name, List<String> ids, Map<String, Long> shown) {
     }
 
     private SellAllScope sellAll;
