@@ -1,5 +1,6 @@
 package com.mystipixel.royalbazaar.gui;
 
+import com.mystipixel.royalbazaar.data.BazaarDatabase;
 import com.mystipixel.royalbazaar.gui.menu.MenuEffect;
 
 import java.util.HashMap;
@@ -38,6 +39,13 @@ public final class OpenView {
     public String query() { return query; }
 
     public void setQuery(String query) { this.query = query; }
+
+    private List<BazaarDatabase.LoggedTrade> history;
+
+    /** The trades a history screen pages through, else null. */
+    public List<BazaarDatabase.LoggedTrade> history() { return history; }
+
+    public void setHistory(List<BazaarDatabase.LoggedTrade> history) { this.history = history; }
 
     /** What a sell-all screen covers. {@code shown} are the items it listed, the only ones a click sells. */
     public record SellAllScope(String name, List<String> ids, List<String> shown) {

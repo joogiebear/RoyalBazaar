@@ -11,7 +11,9 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.logging.Logger;
 
 /**
@@ -262,13 +264,38 @@ public final class CategoryConfig {
     }
 
     /**
-     * The part of {@code [floor, ceiling]}, in the linked item's own prices, that keeps it inside EcoShop's, or
-     * null when it should not be listed. The other items sharing the price are then held to it too.
+     * The limits for a price shared by {@code target} and the items in {@code linked} (item to ratio), or null when
+     * EcoShop leaves none and those items should not be listed. The items craft into each other, so what EcoShop
+     * pays for any of them matters when any can be bought here, and what it charges for any when any can be sold.
      */
-    public double[] linkedRange(EcoShopHook shop, MarketItem item, double floor, double ceiling) {
-        return npcArbitrageGuard
-                ? bracket(shop, item.id(), item.minSpread(), floor, ceiling, item.tradeMode(), item.id())
-                : new double[]{floor, ceiling};
+    public double[] familyRange(EcoShopHook shop, MarketItem target, Map<MarketItem, Double> linked) {
+        double[] range = {target.floor(), target.ceiling()};
+        if (!npcArbitrageGuard) {
+            return range;
+        }
+        Map<MarketItem, Double> family = new LinkedHashMap<>(linked);
+        family.put(target, 1.0);
+        double spread = target.minSpread();
+        boolean buyable = false;
+        boolean sellable = false;
+        Double npcSell = null;      // the most EcoShop pays, and the least it charges, for one of target's worth
+        Double npcBuy = null;
+        for (Map.Entry<MarketItem, Double> member : family.entrySet()) {
+            MarketItem item = member.getKey();
+            spread = Math.min(spread, item.minSpread());
+            buyable |= item.tradeMode().allows(TradeSide.BUY);
+            sellable |= item.tradeMode().allows(TradeSide.SELL);
+            Double pays = positiveOrNull(shop.sellValue(item.id()));
+            Double charges = positiveOrNull(shop.buyValue(item.id()));
+            if (pays != null) {
+                npcSell = npcSell == null ? pays / member.getValue() : Math.max(npcSell, pays / member.getValue());
+            }
+            if (charges != null) {
+                npcBuy = npcBuy == null ? charges / member.getValue() : Math.min(npcBuy, charges / member.getValue());
+            }
+        }
+        return bracket("the items linked to '" + target.id() + "', per one of it", spread, range[0], range[1],
+                sellable ? npcBuy : null, buyable ? npcSell : null);
     }
 
     // narrow [floor, ceiling] so mid·(1+spread/2) >= NPC sell and mid·(1-spread/2) <= NPC buy at every mid.
@@ -283,12 +310,16 @@ public final class CategoryConfig {
         // buy here, sell to EcoShop needs buying; buy from EcoShop, sell here needs selling
         Double npcSell = tradeMode.allows(TradeSide.BUY) ? positiveOrNull(shop.sellValue(itemId)) : null;
         Double npcBuy = tradeMode.allows(TradeSide.SELL) ? positiveOrNull(shop.buyValue(itemId)) : null;
+        return bracket("item '" + key + "' (" + itemId + ")", spread, floor, ceiling, npcBuy, npcSell);
+    }
+
+    private double[] bracket(String what, double spread, double floor, double ceiling, Double npcBuy, Double npcSell) {
         double[] bounds = npcBounds(spread, floor, ceiling, npcBuy, npcSell);
         if (bounds[0] < bounds[1]) {
             return bounds;
         }
 
-        String where = "[category " + id + "] item '" + key + "' (" + itemId + "): ";
+        String where = "[category " + id + "] " + what + ": ";
         String spreadText = minSpreadMultiplier < 1
                 ? "lowest spread " + fmt(spread) + " (trading.min-spread-multiplier " + fmt(minSpreadMultiplier) + ")"
                 : "spread " + fmt(spread);

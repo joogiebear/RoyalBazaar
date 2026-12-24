@@ -135,7 +135,36 @@ public final class BazaarService {
     /** Units and coins per item since {@code sinceTs}, over every server. Completes on the main thread. */
     public CompletableFuture<Map<String, BazaarDatabase.Flow>> flowSince(long sinceTs) {
         return slowReads.submit("read money flow", () -> database.flowSince(sinceTs))
-                .thenApplyAsync(flow -> flow, db.mainThread());
+                .whenCompleteAsync((flow, failure) -> { }, db.mainThread());
+    }
+
+    /** The player's newest trades. Completes on the main thread. */
+    public CompletableFuture<List<BazaarDatabase.LoggedTrade>> history(UUID player, int limit, int offset) {
+        return slowReads.submit("read trades of " + player, () -> database.history(player, limit, offset))
+                .whenCompleteAsync((trades, failure) -> { }, db.mainThread());
+    }
+
+    /** What to call an item id in a list of old trades; the item may no longer be sold here. */
+    public String displayName(String itemId) {
+        MarketItem item = market.get(itemId);
+        return item == null ? itemId : displayNameFor(item);
+    }
+
+    /** "Bought" or "Sold". */
+    public String sideName(TradeSide side) {
+        return side == TradeSide.BUY ? messages.get("history.bought", "&aBought") : messages.get("history.sold", "&eSold");
+    }
+
+    /** How long ago {@code ts} was, in the largest unit that fits. */
+    public String ago(long ts) {
+        long minutes = Math.max(0, System.currentTimeMillis() - ts) / 60_000;
+        if (minutes < 60) {
+            return messages.format("history.minutes-ago", "{n}m ago", Map.of("n", String.valueOf(minutes)));
+        }
+        if (minutes < 60 * 24) {
+            return messages.format("history.hours-ago", "{n}h ago", Map.of("n", String.valueOf(minutes / 60)));
+        }
+        return messages.format("history.days-ago", "{n}d ago", Map.of("n", String.valueOf(minutes / 60 / 24)));
     }
 
     /** Told about every trade that went through. Set once in onEnable. */
@@ -757,7 +786,8 @@ public final class BazaarService {
             });
         }
         // the items were never in the inventory, so there is no player file to save
-        recordLocally(player, itemId, TradeSide.SELL, qty, proceeds);
+        Player seller = live(player);
+        recordLocally(seller != null ? seller : player, itemId, TradeSide.SELL, qty, proceeds);
         return CompletableFuture.completedFuture(TradeResult.ok(TradeSide.SELL, itemId, qty, proceeds));
     }
 
@@ -949,7 +979,7 @@ public final class BazaarService {
             // a sell-all fold into one a second
             saver.saveNowAsync(seller.getUniqueId());
         }
-        recordLocally(player, itemId, TradeSide.SELL, qty, proceeds);
+        recordLocally(seller != null ? seller : player, itemId, TradeSide.SELL, qty, proceeds);
         return CompletableFuture.completedFuture(TradeResult.ok(TradeSide.SELL, itemId, qty, proceeds));
     }
 
@@ -1240,6 +1270,7 @@ public final class BazaarService {
         String noWeekRange = messages.get("format.no-week-range", "-");
         p.put("rbazaar_low_7d", item.weekLow() > 0 ? vault.formatPrice(item.weekLow()) : noWeekRange);
         p.put("rbazaar_high_7d", item.weekHigh() > 0 ? vault.formatPrice(item.weekHigh()) : noWeekRange);
+        p.put("rbazaar_sparkline_24h", item.dayGraph().isEmpty() ? noWeekRange : item.dayGraph());
         if (viewer != null) {
             int held = eco.countHeld(viewer, item.id());
             p.put("rbazaar_held_amount", String.valueOf(held));

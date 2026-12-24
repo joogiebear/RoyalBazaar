@@ -122,6 +122,8 @@ tab completion and apply on restart.
 | `/bz price <item>` | Show an item's live buy / sell / mid |
 | `/bz reload` | **Admin.** Reload config, categories, menus |
 | `/bz admin <set\|reset\|freeze\|unfreeze> <item> [mid]` | **Admin.** Set, reset or freeze an item's price on every server |
+| `/bz history` | Your own trades, newest first |
+| `/bz admin history <player> [page]` | **Admin.** A player's trades, also when they are offline |
 | `/bz admin flow [item]` | **Admin.** Coins the bazaar paid out and took in over the last 24 hours, in all and for the items that created the most, or for one item |
 | `/bz admin` | **Admin.** Opens the admin menu another plugin registered (`BazaarMenu`), else shows the usage |
 
@@ -198,7 +200,8 @@ A linked item needs no `base_price`; its base, limits, elasticity and reversion 
 `spread`, `trade_mode`, `group`, `display` and `sell_all` stay its own. Trading either one moves both, and
 freezing or setting the price of either one does so for both. With the EcoShop guard on, the shared price stays
 inside EcoShop's prices for every item in the family. The other item can be in any category but can't be linked
-itself: link the whole family to one item. Nothing is linked by default.
+itself: link the whole family to one item. Nothing is linked by default. If you remove a link later, the item goes
+back to the price and freeze it had before; `/bz admin reset <item>` starts it at its base price instead.
 
 ### Buy-only and sell-only items
 
@@ -343,7 +346,7 @@ category-rail:
 Which category `/bazaar` opens is `default-category` in `config.yml`; leave it empty and the first
 configured category is used. `/bazaar <category>` opens one by its file name or by a name listed in
 its optional `aliases`, ignoring case; a file name wins over another category's alias. Use one-word
-names other than `reload`, `price`, `sellall` and `admin`. Tab completion offers the aliases (the id
+names other than `reload`, `price`, `sellall`, `history` and `admin`. Tab completion offers the aliases (the id
 when there are none):
 
 ```yaml
@@ -390,7 +393,7 @@ content:
 ```
 
 **Effect ids:** `rbazaar_open_product` `rbazaar_open_buy` `rbazaar_buy` `rbazaar_sell`
-`rbazaar_sell_all` `rbazaar_sell_all_confirm` `rbazaar_search` `rbazaar_buy_prompt` `rbazaar_sell_prompt`
+`rbazaar_sell_all` `rbazaar_sell_all_confirm` `rbazaar_open_history` `rbazaar_search` `rbazaar_buy_prompt` `rbazaar_sell_prompt`
 `rbazaar_buy_amount_prompt` `rbazaar_back` `rbazaar_next_page` `rbazaar_prev_page` `open_menu`
 `close` / `close_inventory` `play_sound` `send_message`
 
@@ -410,7 +413,7 @@ button behaves correctly however the player arrived.
 `%rbazaar_sell_value_64%` `%rbazaar_sell_value_all%` `%rbazaar_held_amount%` `%rbazaar_trend%`
 `%rbazaar_change_24h%` `%rbazaar_volume_24h%` `%rbazaar_spread_pct%`
 `%rbazaar_category%` `%rbazaar_category_id%` `%rbazaar_group%` `%rbazaar_group_name%`
-`%rbazaar_trade_mode%` `%rbazaar_sell_tax_pct%`
+`%rbazaar_trade_mode%` `%rbazaar_sell_tax_pct%` `%rbazaar_sparkline_24h%` (the last 24 hours as a small graph)
 
 A fixed slot can also set `disabled-item:` and `disabled-lore:`. They replace the slot's item and lore
 when every buy or sell action on it is turned off by the item's `trade_mode`.

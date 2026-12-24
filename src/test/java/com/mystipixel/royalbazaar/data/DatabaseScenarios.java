@@ -314,4 +314,28 @@ abstract class DatabaseScenarios {
         assertEquals(TradeOutcome.Status.PRICE_MOVED, a.trade(bale, TradeSide.BUY, 1, 10, PLAYER, 10).status(),
                 "a quote in wheat prices is not a quote for bales");
     }
+
+    @Test
+    void aPlayersTradesComeNewestFirstAndInPages() throws SQLException {
+        a.trade(WHEAT, TradeSide.BUY, 1, 10, PLAYER, 11);
+        b.trade(LOOSE, TradeSide.SELL, 2, 10, PLAYER, 12);
+        a.trade(WHEAT, TradeSide.BUY, 9, row(a, WHEAT).mid(), UUID.randomUUID(), 99);
+        List<BazaarDatabase.LoggedTrade> trades = a.history(PLAYER, 10, 0);
+        assertEquals(List.of(LOOSE.id(), WHEAT.id()), trades.stream().map(BazaarDatabase.LoggedTrade::itemId).toList());
+        assertEquals(TradeSide.SELL, trades.getFirst().side());
+        assertEquals(12, trades.getFirst().total());
+        assertEquals(List.of(trades.get(1)), a.history(PLAYER, 10, 1));
+        assertEquals(1, a.history(PLAYER, 1, 0).size());
+    }
+
+    @Test
+    void priceStepsAverageEachSpanAndLeaveEmptyOnesAtZero() throws SQLException {
+        List<String> ids = List.of(WHEAT.id());
+        a.snapshotIfDue(ids, 1_000, 0);
+        a.setMid(WHEAT.id(), 20);
+        a.snapshotIfDue(ids, 1_500, 0);
+        a.snapshotIfDue(ids, 3_200, 0);
+        a.snapshotIfDue(ids, 9_000, 0);
+        assertArrayEquals(new double[]{15, 0, 20, 0}, a.priceSteps(1_000, 1_000, 4).get(WHEAT.id()), 1e-9);
+    }
 }

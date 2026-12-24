@@ -23,7 +23,7 @@ no-categories: "&cThe bazaar has no categories configured."
 unknown-category: "&cUnknown category: {category}"
 
 # /bazaar admin. {old} and {new} are mid prices.
-admin-usage: "&cUsage: /bazaar admin <set|freeze|unfreeze|reset|flow> <item> [mid]"
+admin-usage: "&cUsage: /bazaar admin <set|freeze|unfreeze|reset|flow|history> <item|player> [mid|page]"
 admin-set-usage: "&cUsage: /bazaar admin set <item> <mid>"
 admin-mid-positive: "&cThe mid must be a positive number."
 admin-set: "&aSet &f{item}&a mid: &e{old} &7-> &e{new}"
@@ -96,6 +96,22 @@ sell-all:
   scope-group: "this group"
   scope-inventory: "your inventory"
   players-only: "Only players can sell to the bazaar."
+
+# /bazaar history and /bazaar admin history <player> [page]
+history:
+  bought: "&aBought"
+  sold: "&eSold"
+  minutes-ago: "{n}m ago"
+  hours-ago: "{n}h ago"
+  days-ago: "{n}d ago"
+  failed: "&cCould not read your trades. Please try again."
+  # the admin command
+  header: "&eTrades by {player}, page {page}:"
+  line: "&7{ago}: {side} &f{amount} {item} &7for &e${total}"
+  more: "&7More: /bazaar admin history {player} {page}"
+  none: "&7No trades by {player} on page {page}."
+  unknown-player: "&cNo player called {player} has been here."
+  admin-failed: "&cCould not read the trades. The console says why."
 
 # %rbazaar_trade_mode% in the menus, one per trade_mode
 trade-mode:

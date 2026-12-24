@@ -18,6 +18,7 @@ import org.bukkit.Location;
 import org.bukkit.Sound;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -197,6 +198,10 @@ class TradeModeGuiTest {
         GuiManager real = new GuiManager(menus, market, service, eco, mock(ItemNames.class), mock(MessageManager.class));
         try (MockedStatic<BazaarMenuHolder> holder = mockStatic(BazaarMenuHolder.class)) {
             holder.when(() -> BazaarMenuHolder.create(anyInt(), any())).thenReturn(inventory);
+            InventoryView window = mock(InventoryView.class);
+            when(player.getOpenInventory()).thenReturn(window);
+            when(window.getTopInventory()).thenReturn(inventory);
+            holder.when(() -> BazaarMenuHolder.isMenu(inventory)).thenReturn(true);
             real.openBuy(player, ID);      // sell-only: lands on the product page instead
         }
         verify(menus, never()).get("bazaar_buy");
@@ -228,8 +233,52 @@ class TradeModeGuiTest {
         GuiManager real = new GuiManager(menus, market, service, eco, mock(ItemNames.class), mock(MessageManager.class));
         try (MockedStatic<BazaarMenuHolder> holder = mockStatic(BazaarMenuHolder.class)) {
             holder.when(() -> BazaarMenuHolder.create(anyInt(), any())).thenReturn(inventory);
+            InventoryView window = mock(InventoryView.class);
+            when(player.getOpenInventory()).thenReturn(window);
+            when(window.getTopInventory()).thenReturn(inventory);
+            holder.when(() -> BazaarMenuHolder.isMenu(inventory)).thenReturn(true);
             real.openProduct(player, ID);
         }
         verify(inventory).setItem(15, icon);
+    }
+
+    // a combat or region plugin may cancel the open; the refresh timer must not keep trying
+    @Test
+    void aMenuAnotherPluginRefusedIsForgotten() {
+        MarketItem item = item(TradeMode.BOTH);
+        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+        when(service.placeholders(item, player)).thenReturn(Map.of());
+        MenuTemplate template = mock(MenuTemplate.class);
+        when(template.size()).thenReturn(36);
+        when(template.title()).thenReturn("Product");
+        when(template.slots()).thenReturn(List.of());
+        when(menus.get("bazaar_product")).thenReturn(template);
+        InventoryView window = mock(InventoryView.class);
+        when(player.getOpenInventory()).thenReturn(window);
+        when(window.getTopInventory()).thenReturn(mock(Inventory.class));
+        GuiManager real = new GuiManager(menus, market, service, eco, mock(ItemNames.class), mock(MessageManager.class));
+        try (MockedStatic<BazaarMenuHolder> holder = mockStatic(BazaarMenuHolder.class)) {
+            holder.when(() -> BazaarMenuHolder.create(anyInt(), any())).thenReturn(mock(Inventory.class));
+            real.openProduct(player, ID);
+        }
+        assertNull(real.viewOf(player));
+    }
+
+    @Test
+    void nothingOpensOnceThePluginIsStopping() {
+        MarketItem item = item(TradeMode.BOTH);
+        when(service.placeholders(item, player)).thenReturn(Map.of());
+        MenuTemplate template = mock(MenuTemplate.class);
+        when(template.size()).thenReturn(36);
+        when(template.title()).thenReturn("Product");
+        when(template.slots()).thenReturn(List.of());
+        when(menus.get("bazaar_product")).thenReturn(template);
+        GuiManager real = new GuiManager(menus, market, service, eco, mock(ItemNames.class), mock(MessageManager.class));
+        real.close();
+        try (MockedStatic<BazaarMenuHolder> holder = mockStatic(BazaarMenuHolder.class)) {
+            holder.when(() -> BazaarMenuHolder.create(anyInt(), any())).thenReturn(mock(Inventory.class));
+            real.openProduct(player, ID);
+        }
+        verify(player, never()).openInventory(any(Inventory.class));
     }
 }

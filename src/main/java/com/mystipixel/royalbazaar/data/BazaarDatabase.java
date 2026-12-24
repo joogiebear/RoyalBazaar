@@ -758,4 +758,48 @@ public final class BazaarDatabase {
         }
         return out;
     }
+
+    /** One logged trade. */
+    public record LoggedTrade(long ts, String itemId, TradeSide side, long quantity, double total) {
+    }
+
+    /** A player's trades over every server, newest first, as far back as the trade log is kept. */
+    public List<LoggedTrade> history(UUID player, int limit, int offset) throws SQLException {
+        List<LoggedTrade> out = new ArrayList<>();
+        String sql = "SELECT ts, item_id, side, quantity, total FROM rb_transactions WHERE player = ?"
+                + " ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?";
+        try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, player.toString());
+            ps.setInt(2, limit);
+            ps.setInt(3, offset);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new LoggedTrade(rs.getLong(1), rs.getString(2),
+                            rs.getInt(3) == 0 ? TradeSide.BUY : TradeSide.SELL, rs.getLong(4), rs.getDouble(5)));
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Each item's average mid in each of the {@code steps} spans of {@code stepMs} from {@code sinceTs} on; 0 for
+     * a span without a snapshot.
+     */
+    public Map<String, double[]> priceSteps(long sinceTs, long stepMs, int steps) throws SQLException {
+        Map<String, double[]> out = new HashMap<>();
+        String divide = db.dialect() == Dialect.MYSQL ? " DIV " : " / ";
+        String sql = "SELECT item_id, (ts - " + sinceTs + ")" + divide + stepMs + " AS step, AVG(mid_price) FROM rb_history"
+                + byTimestamp() + " WHERE ts >= ? AND ts < ? GROUP BY item_id, step";
+        try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setLong(1, sinceTs);
+            ps.setLong(2, sinceTs + stepMs * steps);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.computeIfAbsent(rs.getString(1), id -> new double[steps])[rs.getInt(2)] = rs.getDouble(3);
+                }
+            }
+        }
+        return out;
+    }
 }

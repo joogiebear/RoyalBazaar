@@ -24,6 +24,7 @@ import com.mystipixel.royalbazaar.hooks.VaultHook;
 import com.mystipixel.royalbazaar.market.Curve;
 import com.mystipixel.royalbazaar.market.MarketItem;
 import com.mystipixel.royalbazaar.market.MarketManager;
+import com.mystipixel.royalbazaar.market.Sparkline;
 import com.mystipixel.royalbazaar.market.TradeSide;
 import com.mystipixel.royalbazaar.service.BazaarMarketService;
 import com.mystipixel.royalbazaar.service.BazaarService;
@@ -65,6 +66,8 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
     // identifies the plugin, not the server, so it isn't configurable
     private static final int BSTATS_PLUGIN_ID = 32734;
     private static final String MAYORS_SPREAD_KEY = "bazaar_spread";
+    private static final int GRAPH_STEPS = 24;
+    private static final long GRAPH_STEP_MS = 60L * 60L * 1000L;
     private static final String MAYORS_TAX_KEY = "bazaar_tax";
 
     private PluginConfig config;
@@ -240,7 +243,19 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
     // engine's thread, since adding up a day of trades would hold up the trades themselves
     private void refreshStats() {
         engineDb.submit("read history stats", () -> database.stats()).thenAcceptAsync(this::applyStats, mainQueue);
+        if (menus.mention("%rbazaar_sparkline_24h%")) {
+            long since = System.currentTimeMillis() - GRAPH_STEPS * GRAPH_STEP_MS;
+            engineDb.submit("read price graphs", () -> database.priceSteps(since, GRAPH_STEP_MS, GRAPH_STEPS))
+                    .thenAcceptAsync(this::applyGraphs, mainQueue);
+        }
         prices.refreshVolume(engineDb);
+    }
+
+    private void applyGraphs(Map<String, double[]> graphs) {
+        for (MarketItem item : market.all()) {
+            double[] steps = graphs.get(item.curve().stateId());
+            item.setDayGraph(steps == null ? "" : Sparkline.of(steps));
+        }
     }
 
     private void applyStats(Map<String, double[]> stats) {
@@ -280,6 +295,9 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
     public void onDisable() {
         if (textInput != null) {
             textInput.shutdown();
+        }
+        if (gui != null) {
+            gui.close();
         }
         cancelTasks();
         // menu icons are real item stacks; without our click listener an open menu is a free chest

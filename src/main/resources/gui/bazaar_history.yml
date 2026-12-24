@@ -1,0 +1,71 @@
+# A player's own trades, newest first, opened with /bazaar history or a button with rbazaar_open_history. The
+# trades fill the mask's "0" slots and page themselves: the newest 200, as far back as
+# engine.history-retention-days in config.yml keeps them.
+#
+# Placeholders for the entries: %rbazaar_item%, %rbazaar_item_display%, %rbazaar_history_side%,
+# %rbazaar_history_amount%, %rbazaar_history_total%, %rbazaar_history_ago%
+
+title: "&fBazaar &7» &fYour Trades"
+command: []
+rows: 6
+
+forwards-arrow:
+  item: arrow name:"&fNext Page"
+  enabled: true
+  row: 6
+  column: 8
+
+backwards-arrow:
+  item: arrow name:"&fPrevious Page"
+  enabled: true
+  row: 6
+  column: 2
+
+sounds:
+  open:
+    enabled: true
+    name: UI_BUTTON_CLICK
+    volume: 0.7
+    pitch: 1.2
+
+pages:
+  - page: 1
+    mask:
+      items:
+        - black_stained_glass_pane
+      pattern:
+        - "111111111"
+        - "100000001"
+        - "100000001"
+        - "100000001"
+        - "100000001"
+        - "111111111"
+
+content:
+  template:
+    item: "%rbazaar_item%"
+    name: "%rbazaar_history_side% &f%rbazaar_history_amount% %rbazaar_item_display%"
+    lore:
+      - "&7For: &e$%rbazaar_history_total%"
+      - "&7%rbazaar_history_ago%"
+      - ""
+      - "&eClick to view the item."
+    left-click:
+      - id: rbazaar_open_product
+        args:
+          item: "%rbazaar_item%"
+
+slots:
+  - item: arrow name:"&7« Back"
+    lore: []
+    row: 6
+    column: 4
+    left-click:
+      - id: rbazaar_back
+
+  - item: barrier name:"&cClose"
+    lore: []
+    row: 6
+    column: 6
+    left-click:
+      - id: close_inventory

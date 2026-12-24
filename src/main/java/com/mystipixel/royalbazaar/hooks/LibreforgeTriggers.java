@@ -81,10 +81,14 @@ public final class LibreforgeTriggers implements Listener {
         }
 
         void fire(Player player, TradeSide side, String itemId, ItemStack item, long amount, double total) {
-            TriggerData data = new TriggerData(null, player, null, null, null, player.getLocation(), null, null, item,
-                    itemId, amount, total);
-            (side == TradeSide.BUY ? buy : sell).dispatch(DispatcherKt.toDispatcher(player), data, null, false);
+            TriggerData data = data(player, itemId, item, amount, total);
+            (side == TradeSide.BUY ? buy : sell).dispatch(data.getDispatcher(), data, null, false);
         }
+    }
+
+    static TriggerData data(Player player, String itemId, ItemStack item, long amount, double total) {
+        return new TriggerData(DispatcherKt.toDispatcher(player), player, null, null, null, player.getLocation(), null,
+                null, item, itemId, amount, total);
     }
 
     private static final class TradeTrigger extends Trigger {

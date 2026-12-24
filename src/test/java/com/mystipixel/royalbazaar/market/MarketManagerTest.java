@@ -483,4 +483,24 @@ class MarketManagerTest {
         assertNull(market.get("minecraft:hay_block"));
         assertEquals(10, market.get("minecraft:wheat").mid());
     }
+
+    // buy one member, craft it into another and sell that to EcoShop, or the other way round
+    @ParameterizedTest
+    @ValueSource(strings = {"both", "sell_only", "buy_only"})
+    void noItemOfAFamilyCanBeCraftedIntoAProfitAtEcoShop(String mode, @TempDir Path tmp) throws Exception {
+        java.nio.file.Files.createDirectories(tmp.resolve("EcoShop/categories"));
+        java.nio.file.Files.writeString(tmp.resolve("EcoShop/categories/a.yml"), """
+                items:
+                - item: hay_block
+                  buy: {type: coins, value: 120}
+                  sell: {type: coins, value: 94}
+                """);
+        String yaml = LINKED.replace("elasticity: 900", "elasticity: 900\n    spread: 0.02")
+                .replace("ratio: 9", "ratio: 9\n    spread: 0.10\n    trade_mode: " + mode);
+        MarketManager market = new MarketManager(LOG);
+        market.load(List.of(category("farming", yaml, true)), 0.2, new EcoShopHook(tmp.toFile(), LOG));
+        Curve wheat = market.get("minecraft:wheat").curve();
+        assertTrue(9 * PricingEngine.buyPrice(wheat, wheat.floor()) >= 94 - 1e-9);
+        assertTrue(9 * PricingEngine.sellPrice(wheat, wheat.ceiling()) <= 120 + 1e-9);
+    }
 }
