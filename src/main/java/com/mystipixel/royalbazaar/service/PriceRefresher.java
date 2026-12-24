@@ -85,6 +85,13 @@ public final class PriceRefresher {
 
     private void changed(Set<String> ids) {
         db.submit("reload changed prices", () -> database.rows(ids))
-                .thenAcceptAsync(this::acceptAll, db.mainThread());
+                .whenCompleteAsync((rows, failure) -> {
+                    if (failure == null) {
+                        acceptAll(rows);
+                    } else {
+                        // the poll already counted these as seen; without this the old prices would stay
+                        poller.retry(ids);
+                    }
+                }, db.mainThread());
     }
 }

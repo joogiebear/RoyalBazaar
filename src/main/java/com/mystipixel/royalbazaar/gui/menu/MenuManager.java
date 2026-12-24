@@ -1,5 +1,6 @@
 package com.mystipixel.royalbazaar.gui.menu;
 
+import com.mystipixel.royalbazaar.config.YamlFiles;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.File;
@@ -10,10 +11,12 @@ import java.util.Map;
 public final class MenuManager {
 
     private final JavaPlugin plugin;
+    private final YamlFiles files;
     private final Map<String, MenuTemplate> byId = new LinkedHashMap<>();
 
-    public MenuManager(JavaPlugin plugin) {
+    public MenuManager(JavaPlugin plugin, YamlFiles files) {
         this.plugin = plugin;
+        this.files = files;
         reload();
     }
 
@@ -28,11 +31,11 @@ public final class MenuManager {
     }
 
     private MenuTemplate load(String fileName, String defaultTitle, int defaultRows) {
-        File file = new File(plugin.getDataFolder(), "gui/" + fileName);
-        if (!file.exists()) {
-            plugin.saveResource("gui/" + fileName, false);
+        String path = "gui/" + fileName;
+        if (!new File(plugin.getDataFolder(), path).exists()) {
+            plugin.saveResource(path, false);
         }
-        return MenuTemplate.load(file, defaultTitle, defaultRows);
+        return MenuTemplate.load(files.read(path), defaultTitle, defaultRows);
     }
 
     public MenuTemplate get(String id) {

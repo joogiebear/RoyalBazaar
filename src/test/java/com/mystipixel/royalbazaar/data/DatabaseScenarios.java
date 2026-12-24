@@ -271,4 +271,15 @@ abstract class DatabaseScenarios {
         assertEquals(10 * Math.exp(2.0 * perServer / LOOSE.elasticity()), end.mid(), 1e-6);
         assertEquals(2L * perServer, count(a, "rb_transactions"));
     }
+
+    @Test
+    void pruningWorksThroughManyDaysAndGapsButKeepsWhatIsNewer() throws SQLException {
+        long day = 24L * 60 * 60 * 1000;
+        List<String> ids = List.of(WHEAT.id());
+        for (long d : new long[]{1, 2, 3, 40, 41, 100, 101}) {
+            assertTrue(a.snapshotIfDue(ids, d * day, 60_000, 0));
+        }
+        assertTrue(a.snapshotIfDue(ids, 102 * day, 60_000, 100 * day));
+        assertEquals(3, count(a, "rb_history"));
+    }
 }

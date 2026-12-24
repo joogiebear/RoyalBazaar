@@ -5,6 +5,8 @@ prefix: ""
 players-only: "Only players can open the bazaar."
 no-permission: "&cNo permission."
 reloaded: "&aRoyalBazaar reloaded."
+# instead of reloaded, once for each file with a mistake in it. {problem} names the file and line
+reload-failed: "&cNot reloaded: {problem}. The version from before stays in use."
 price-usage: "&cUsage: /bazaar price <item>"
 unknown-item: "&cUnknown item: {item}"
 # /bazaar <name> when no category has that id or alias
@@ -59,6 +61,8 @@ trade:
     not-enough-space: "Not enough inventory space."
     inventory-full: "Inventory full."
     payment-failed: "Payment failed."
+    # a sale too small for an economy without decimals to pay anything for
+    worth-nothing: "That is worth less than one coin. Sell more at once."
     payment-failed-returned: "Payment failed. Your items have been returned."
     # the database step failed after the money or items were taken; they are handed back
     failed-refunded: "The trade didn't go through. Your money has been returned."

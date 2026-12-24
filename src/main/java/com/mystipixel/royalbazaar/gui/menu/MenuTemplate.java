@@ -2,12 +2,10 @@ package com.mystipixel.royalbazaar.gui.menu;
 
 import com.mystipixel.royalbazaar.hooks.EcoHook;
 import org.bukkit.configuration.ConfigurationSection;
-import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 
-import java.io.File;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -61,8 +59,7 @@ public final class MenuTemplate {
         this.sounds = sounds;
     }
 
-    public static MenuTemplate load(File file, String defaultTitle, int defaultRows) {
-        FileConfiguration cfg = YamlConfiguration.loadConfiguration(file);
+    public static MenuTemplate load(ConfigurationSection cfg, String defaultTitle, int defaultRows) {
         String title = cfg.getString("title", defaultTitle);
         int rows = Math.max(1, Math.min(6, cfg.getInt("rows", defaultRows)));
         int size = rows * 9;
@@ -169,7 +166,7 @@ public final class MenuTemplate {
                 MenuEffect.parseList(getMapList(tmpl, "right-click")));
     }
 
-    private static ConfigurationSection firstPageMask(FileConfiguration cfg) {
+    private static ConfigurationSection firstPageMask(ConfigurationSection cfg) {
         List<Map<?, ?>> pages = cfg.getMapList("pages");
         if (pages.isEmpty()) {
             return null;
@@ -257,7 +254,7 @@ public final class MenuTemplate {
     }
 
     // menu-level sounds (like open); per-button feedback uses play_sound effects
-    private static Map<String, SoundSpec> parseSounds(FileConfiguration cfg) {
+    private static Map<String, SoundSpec> parseSounds(ConfigurationSection cfg) {
         ConfigurationSection section = cfg.getConfigurationSection("sounds");
         if (section == null) {
             return Map.of();

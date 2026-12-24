@@ -154,6 +154,7 @@ public interface BazaarMarket {
     /** Frozen: trades refused and price held on every server until unfrozen. */
     CompletableFuture<Boolean> setFrozen(CommandSender sender, String id, boolean frozen);
 
-    /** Reloads config, categories and menus, like {@code /bazaar reload}. False without permission. */
+    /** Reloads config, categories and menus, like {@code /bazaar reload}. False without permission
+     * or when a file could not be read; the version from before then stays in use. */
     boolean reload(CommandSender sender);
 }

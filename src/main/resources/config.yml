@@ -53,6 +53,8 @@ storage:
   # locks the item's price row, so prices stay the same on all of them. The categories/ files should
   # match on every server.
   type: SQLITE
+  # Seconds to wait for a connection, at startup and later, before giving up.
+  connection-timeout-seconds: 10
   sqlite-file: bazaar.db
   # MYSQL only: how often (seconds) this server picks up prices changed on another server.
   refresh-seconds: 5
@@ -67,4 +69,6 @@ storage:
     password: ""
     properties: "useSSL=false"
     pool-size: 10
+    # Seconds a trade waits for another server that is changing the same item's price.
+    lock-wait-seconds: 10
 

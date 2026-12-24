@@ -22,6 +22,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.LongConsumer;
@@ -42,10 +43,10 @@ public final class BazaarMarketService implements BazaarMarket {
     private final BazaarService service;
     private final GuiManager gui;
     private final EcoHook eco;
-    private final Runnable reload;
+    private final Supplier<List<String>> reload;
 
     public BazaarMarketService(MessageManager messages, MarketManager market, BazaarService service, GuiManager gui,
-                              EcoHook eco, Runnable reload) {
+                              EcoHook eco, Supplier<List<String>> reload) {
         this.messages = messages;
         this.market = market;
         this.service = service;
@@ -271,7 +272,14 @@ public final class BazaarMarketService implements BazaarMarket {
         if (!allowed(sender)) {
             return false;
         }
-        reload.run();
+        List<String> problems = reload.get();
+        for (String problem : problems) {
+            messages.send(sender, "reload-failed", "&cNot reloaded: {problem}. The version from before stays in use.",
+                    Map.of("problem", problem));
+        }
+        if (!problems.isEmpty()) {
+            return false;
+        }
         messages.send(sender, "reloaded", "&aRoyalBazaar reloaded.");
         return true;
     }

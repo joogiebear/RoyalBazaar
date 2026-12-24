@@ -48,7 +48,7 @@ class BazaarCommandTest {
         when(plugin.messages()).thenReturn(messages);
         when(messages.get(anyString(), anyString())).thenAnswer(i -> i.getArgument(1));
         return new BazaarCommand(plugin, gui, market, service,
-                new BazaarMarketService(messages, market, service, gui, null, () -> { }));
+                new BazaarMarketService(messages, market, service, gui, null, List::of));
     }
 
     private static CategoryConfig category(String id, String yaml) throws InvalidConfigurationException {

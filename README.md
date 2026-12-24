@@ -138,7 +138,6 @@ fishes and oddities — so a fresh install works on any server without EcoItems.
 a commented EcoItems example showing `base_price: auto` and the NPC anchors; uncomment it only if
 that plugin is installed.
 
-
 One file per category in `categories/`. The file name is the category id.
 
 ```yaml
@@ -446,9 +445,10 @@ engine:
   them, including custom-item NBT, so selling a custom item back works correctly. Vanilla ids use
   Bukkit directly.
 - **EcoShop** — price anchoring (see above). Read-only file parse.
-- **EconGuard** — a **pre-trade veto** seam exists: every trade is offered to EconGuard before any
-  money or items move (rate limits, circuit breakers, wash-trade heuristics), plus a post-trade
-  audit feed. *Currently permissive — the real API call is a TODO.*
+- **EconGuard** — every trade is offered to EconGuard before any money or items move, and reported to it
+  afterwards. Flagged players are refused when EconGuard's `enforcement.block-flagged-trades` is on.
+- **Storage plugins** — `BazaarMarket.sellAllFrom` sells straight out of another plugin's storage; RoyalSacks
+  uses it for its "Sell on the Bazaar" button.
 - **Other plugins** — `api.BazaarApi` buys for a player; `api.BazaarMarket` reads categories, items and
   prices, runs a player's buys, sells and sell-alls through the menus' own path, and runs the admin
   actions with the command's checks and messages; a registered `api.BazaarMenu` draws `/bazaar` and

@@ -15,8 +15,10 @@ import org.bukkit.entity.Player;
 import org.bukkit.plugin.ServicesManager;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -28,7 +30,8 @@ class BazaarMarketServiceTest {
     private final MarketManager market = mock(MarketManager.class);
     private final BazaarService service = mock(BazaarService.class);
     private final GuiManager gui = mock(GuiManager.class);
-    private final Runnable reload = mock(Runnable.class);
+    @SuppressWarnings("unchecked")
+    private final Supplier<List<String>> reload = mock(Supplier.class);
     private final BazaarMarketService admin = new BazaarMarketService(messages, market, service, gui, null, reload);
 
     // floor 5, ceiling 50
@@ -196,5 +199,17 @@ class BazaarMarketServiceTest {
         assertEquals(2, run.skipped());
         assertEquals(java.util.List.of("a", "b"), run.skippedIds());
         assertNull(run.message());
+    }
+
+    @Test
+    void aReloadThatKeptAnOldFileNeverSaysReloaded() {
+        CommandSender sender = mock(CommandSender.class);
+        when(sender.hasPermission(BazaarMarketService.PERMISSION)).thenReturn(true);
+        when(reload.get()).thenReturn(List.of("config.yml line 3: bad"), List.of());
+        assertFalse(admin.reload(sender));
+        verify(messages).send(eq(sender), eq("reload-failed"), anyString(), eq(Map.of("problem", "config.yml line 3: bad")));
+        verify(messages, never()).send(eq(sender), eq("reloaded"), anyString());
+        assertTrue(admin.reload(sender));
+        verify(messages).send(eq(sender), eq("reloaded"), anyString());
     }
 }
