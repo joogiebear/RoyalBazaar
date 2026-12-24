@@ -37,10 +37,7 @@ public final class PriceRefresher {
         if (row == null) {
             return;
         }
-        MarketItem item = market.get(row.id());
-        if (item != null) {
-            item.apply(row);
-        }
+        market.apply(row);
         poller.seen(row.id(), row.version());
     }
 

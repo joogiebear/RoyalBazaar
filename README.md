@@ -182,6 +182,24 @@ the complete item (apart from `trading.ignored-data-namespaces`), so other potio
 strengths, names or custom data do not match. Plain material ids and eco lookups keep their existing
 behavior.
 
+### Linking items that craft into each other
+
+Every item has a price of its own, so an iron block can drift away from nine ingots, and players can then
+craft one into the other for a profit. `linked_to` gives them one shared price:
+
+```yaml
+  iron_block:
+    item: "minecraft:iron_block"
+    linked_to: "minecraft:iron_ingot"
+    ratio: 9                # one block is always worth nine ingots
+```
+
+A linked item needs no `base_price`; its base, limits, elasticity and reversion come from the other item, and
+`spread`, `trade_mode`, `group`, `display` and `sell_all` stay its own. Trading either one moves both, and
+freezing or setting the price of either one does so for both. With the EcoShop guard on, the shared price stays
+inside EcoShop's prices for every item in the family. The other item can be in any category but can't be linked
+itself: link the whole family to one item. Nothing is linked by default.
+
 ### Buy-only and sell-only items
 
 `trade_mode` sets which way players can trade an item, from the player's side: `both` (the default),

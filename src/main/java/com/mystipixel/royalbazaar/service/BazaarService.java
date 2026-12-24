@@ -1078,14 +1078,22 @@ public final class BazaarService {
 
     /** Admin set or reset; {@code mid} must already be clamped. Completes on the main thread with the new row, null when it was not saved. */
     public CompletableFuture<StateRow> setMid(String itemId, double mid) {
-        return db.submit("set price " + itemId, () -> database.setMid(itemId, mid))
+        Curve curve = storedBy(itemId);
+        return db.submit("set price " + itemId, () -> database.setMid(curve.stateId(), curve.toStored(mid)))
                 .handleAsync(this::accepted, db.mainThread());
     }
 
-    /** Freezes or unfreezes an item on every server. Completes on the main thread with the new row, null when it was not saved. */
+    /** Freezes or unfreezes an item, and those sharing its price, on every server. Completes on the main thread with the new row, null when it was not saved. */
     public CompletableFuture<StateRow> setFrozen(String itemId, boolean frozen) {
-        return db.submit((frozen ? "freeze " : "unfreeze ") + itemId, () -> database.setFrozen(itemId, frozen))
+        String storedAs = storedBy(itemId).stateId();
+        return db.submit((frozen ? "freeze " : "unfreeze ") + itemId, () -> database.setFrozen(storedAs, frozen))
                 .handleAsync(this::accepted, db.mainThread());
+    }
+
+    // for an item a reload has just removed, a curve on a row of its own name, which is what it had
+    private Curve storedBy(String itemId) {
+        MarketItem item = market.get(itemId);
+        return item != null ? item.curve() : new Curve(itemId, 0, 0, 1, 0, 0, 1);
     }
 
     // null when the write failed (DbExecutor logged why), so callers still answer on the main thread

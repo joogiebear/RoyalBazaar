@@ -25,6 +25,8 @@ public final class MarketManager {
     // insertion-ordered so menu paging is stable
     private final Map<String, MarketItem> byId = new LinkedHashMap<>();
     private final Map<String, CategoryConfig> categories = new LinkedHashMap<>();
+    // items sharing another item's price, by the id of that item
+    private final Map<String, List<MarketItem>> linked = new HashMap<>();
 
     // small alpha = smoother trend arrow
     private double emaAlpha = 0.2;
@@ -50,7 +52,6 @@ public final class MarketManager {
         byId.clear();
         categories.clear();
 
-        Set<String> added = new HashSet<>();
         Map<String, String> ownerByKey = new HashMap<>();
         for (CategoryConfig cat : loaded) {
             categories.put(cat.id(), cat);
@@ -63,18 +64,66 @@ public final class MarketManager {
                             + " category '" + owner + "'; skipping the duplicate.");
                     continue;
                 }
-                fresh.setSellTax(sellTax);
-                MarketItem old = previous.get(fresh.id());
-                if (old != null) {
-                    fresh.carryOver(old);
-                } else {
-                    added.add(fresh.id());
-                }
                 byId.put(fresh.id(), fresh);
+            }
+        }
+        link(shop);
+
+        Set<String> added = new HashSet<>();
+        for (MarketItem fresh : byId.values()) {
+            fresh.setSellTax(sellTax);
+            MarketItem old = previous.get(fresh.id());
+            if (old != null) {
+                fresh.carryOver(old);
+            } else {
+                added.add(fresh.id());
+            }
+        }
+        // until the shared rows are read again
+        for (List<MarketItem> sharing : linked.values()) {
+            for (MarketItem item : sharing) {
+                item.follow(byId.get(item.curve().stateId()));
             }
         }
         logger.info("Loaded " + categories.size() + " bazaar categories, " + byId.size() + " items.");
         return added;
+    }
+
+    // gives every item with linked_to the curve of the item it names; those whose link can't work are not listed
+    private void link(EcoShopHook shop) {
+        linked.clear();
+        Map<String, MarketItem> targets = new LinkedHashMap<>();
+        for (MarketItem item : List.copyOf(byId.values())) {
+            if (item.wantedLink() == null) {
+                continue;
+            }
+            MarketItem target = lookup(item.wantedLink().id());
+            String problem = target == null ? "which is not listed"
+                    : target.wantedLink() != null ? "which is itself linked or this same item; link both to one item" : null;
+            double ratio = item.wantedLink().ratio();
+            if (problem == null) {
+                double[] range = category(item.categoryId())
+                        .linkedRange(shop, item, target.floor() * ratio, target.ceiling() * ratio);
+                if (range != null) {
+                    if (range[0] != target.floor() * ratio || range[1] != target.ceiling() * ratio) {
+                        byId.replace(target.id(), target.withRange(range[0] / ratio, range[1] / ratio));
+                    }
+                    targets.put(item.id(), target);
+                    continue;
+                }
+                // linkedRange has said why
+            } else {
+                logger.warning("[category " + item.categoryId() + "] item '" + item.id() + "' has linked_to '"
+                        + item.wantedLink().id() + "', " + problem + "; skipping.");
+            }
+            byId.remove(item.id());
+        }
+        // only now, when every shared range is final
+        targets.forEach((id, target) -> {
+            MarketItem item = byId.get(id).linkedTo(byId.get(target.id()), byId.get(id).wantedLink().ratio());
+            byId.replace(id, item);
+            linked.computeIfAbsent(target.id(), key -> new ArrayList<>()).add(item);
+        });
     }
 
     // one key per physical item
@@ -173,26 +222,38 @@ public final class MarketManager {
         }
     }
 
-    /** Every item's pricing parameters, for work on the database thread. */
+    /** The pricing parameters behind every stored price, for work on the database thread; linked items have none. */
     public List<Curve> curves() {
         List<Curve> out = new ArrayList<>(byId.size());
         for (MarketItem item : byId.values()) {
-            out.add(item.curve());
+            if (item.curve().link() == null) {
+                out.add(item.curve());
+            }
         }
         return out;
     }
 
+    /** The items with a stored price of their own. */
     public List<String> ids() {
-        return new ArrayList<>(byId.keySet());
+        return curves().stream().map(Curve::id).toList();
     }
 
     /** Takes database rows into the cache; rows for items no longer listed are skipped. */
     public void apply(Collection<StateRow> rows) {
         for (StateRow row : rows) {
-            MarketItem item = byId.get(row.id());
-            if (item != null) {
-                item.apply(row);
-            }
+            apply(row);
+        }
+    }
+
+    /** Takes one row into the cache, for its item and every item linked to it. */
+    public void apply(StateRow row) {
+        MarketItem item = byId.get(row.id());
+        if (item == null || item.curve().link() != null) {
+            return;     // not listed, or a row from before the item was linked
+        }
+        item.apply(row);
+        for (MarketItem sharing : linked.getOrDefault(row.id(), List.of())) {
+            sharing.apply(row.times(sharing.id(), sharing.curve().link().ratio()));
         }
     }
 }
