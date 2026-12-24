@@ -74,6 +74,7 @@ public final class EffectDispatcher {
             case "rbazaar_sell_prompt" -> prompt.begin(player, e.argString("item", null), false);
             case "rbazaar_sell_all" -> sellAll(player, e.argString("scope", "category"));
             case "rbazaar_sell_all_confirm" -> confirmSellAll(player);
+            case "rbazaar_open_history" -> gui.openHistory(player);
             case "rbazaar_open_trends" -> gui.openTrends(player);
             case "rbazaar_search" -> beginSearch(player);
             case "rbazaar_back" -> goBack(player);
@@ -329,6 +330,8 @@ public final class EffectDispatcher {
         OpenView view = gui.viewOf(player);
         if (view != null && view.sellAll() != null) {
             gui.openSellAll(player, view.sellAll().name(), view.sellAll().ids(), view.categoryId(), view.groupId(), page);
+        } else if (view != null && view.history() != null) {
+            gui.openHistory(player, view.history(), page);
         } else if (view != null && view.query() != null) {
             gui.openSearch(player, view.query(), page);
         } else {

@@ -138,6 +138,35 @@ public final class BazaarService {
                 .thenApplyAsync(flow -> flow, db.mainThread());
     }
 
+    /** The player's newest trades. Completes on the main thread. */
+    public CompletableFuture<List<BazaarDatabase.LoggedTrade>> history(UUID player, int limit, int offset) {
+        return slowReads.submit("read trades of " + player, () -> database.history(player, limit, offset))
+                .thenApplyAsync(trades -> trades, db.mainThread());
+    }
+
+    /** What to call an item id in a list of old trades; the item may no longer be sold here. */
+    public String displayName(String itemId) {
+        MarketItem item = market.get(itemId);
+        return item == null ? itemId : displayNameFor(item);
+    }
+
+    /** "Bought" or "Sold". */
+    public String sideName(TradeSide side) {
+        return side == TradeSide.BUY ? messages.get("history.bought", "&aBought") : messages.get("history.sold", "&eSold");
+    }
+
+    /** How long ago {@code ts} was, in the largest unit that fits. */
+    public String ago(long ts) {
+        long minutes = Math.max(0, System.currentTimeMillis() - ts) / 60_000;
+        if (minutes < 60) {
+            return messages.format("history.minutes-ago", "{n}m ago", Map.of("n", String.valueOf(minutes)));
+        }
+        if (minutes < 60 * 24) {
+            return messages.format("history.hours-ago", "{n}h ago", Map.of("n", String.valueOf(minutes / 60)));
+        }
+        return messages.format("history.days-ago", "{n}d ago", Map.of("n", String.valueOf(minutes / 60 / 24)));
+    }
+
     /** Told about every trade that went through. Set once in onEnable. */
     public void onTrade(TradeListener listener) {
         this.tradeListener = listener == null ? TradeListener.NONE : listener;
@@ -1240,6 +1269,7 @@ public final class BazaarService {
         String noWeekRange = messages.get("format.no-week-range", "-");
         p.put("rbazaar_low_7d", item.weekLow() > 0 ? vault.formatPrice(item.weekLow()) : noWeekRange);
         p.put("rbazaar_high_7d", item.weekHigh() > 0 ? vault.formatPrice(item.weekHigh()) : noWeekRange);
+        p.put("rbazaar_sparkline_24h", item.dayGraph().isEmpty() ? noWeekRange : item.dayGraph());
         if (viewer != null) {
             int held = eco.countHeld(viewer, item.id());
             p.put("rbazaar_held_amount", String.valueOf(held));

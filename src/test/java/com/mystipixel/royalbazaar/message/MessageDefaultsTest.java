@@ -117,7 +117,7 @@ class MessageDefaultsTest {
             YamlConfiguration menu = load("/gui/" + m.group(1));
             assertEquals(menu.getString("title"), unescape(m.group(2)), m.group(1) + " title fallback");
         }
-        assertEquals(6, found, "menus loaded by MenuManager");
+        assertEquals(7, found, "menus loaded by MenuManager");
     }
 
     // runs the placeholder and refusal code so fallbacks built at runtime are covered too

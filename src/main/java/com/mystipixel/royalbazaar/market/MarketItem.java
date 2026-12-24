@@ -36,6 +36,7 @@ public final class MarketItem {
     private double midWeekAgo;
     private double weekLow;
     private double weekHigh;
+    private String dayGraph = "";
 
     // grid position from config, or -1 to flow into the next free slot
     private int pinnedSlot = -1;
@@ -155,6 +156,7 @@ public final class MarketItem {
         this.midWeekAgo = old.midWeekAgo;
         this.weekLow = old.weekLow;
         this.weekHigh = old.weekHigh;
+        this.dayGraph = old.dayGraph;
     }
 
     /** Whether "sell all" sells this item ({@code sell_all} in its category file). */
@@ -219,6 +221,11 @@ public final class MarketItem {
     }
 
     // the baseline is derived from rb_history, never written back
+    /** {@link Sparkline} of the last 24 hours, or empty. */
+    public String dayGraph() { return dayGraph; }
+
+    public void setDayGraph(String dayGraph) { this.dayGraph = dayGraph; }
+
     public void setMidYesterday(double midYesterday) {
         if (midYesterday > 0) {
             this.midYesterday = midYesterday;

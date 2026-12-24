@@ -40,6 +40,7 @@ slots:
       - ""
       - "&7Trend: %rbazaar_trend% &7(%rbazaar_change_24h% 24h&7, %rbazaar_change_7d% &77d)"
       - "&7Week range: &e$%rbazaar_low_7d% &7- &a$%rbazaar_high_7d%"
+      - "&7Last 24h: &b%rbazaar_sparkline_24h%"
       - "&7Traded (24h): &f%rbazaar_volume_24h%"
       - "&7Trading: %rbazaar_trade_mode%"
       - ""

@@ -1,6 +1,7 @@
 package com.mystipixel.royalbazaar.gui;
 
 import com.mystipixel.royalbazaar.config.CategoryConfig;
+import com.mystipixel.royalbazaar.data.BazaarDatabase;
 import com.mystipixel.royalbazaar.gui.menu.ItemSpec;
 import com.mystipixel.royalbazaar.gui.menu.MenuEffect;
 import com.mystipixel.royalbazaar.gui.menu.MenuManager;
@@ -16,6 +17,7 @@ import com.mystipixel.royalbazaar.util.ItemNames;
 import com.mystipixel.royalbazaar.util.Text;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
+import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -36,6 +38,9 @@ import java.util.UUID;
  * mask filler, places fixed {@code slots}, then pages entries into the mask's {@code 0} slots.
  */
 public final class GuiManager {
+
+    // enough to look back over without reading a busy player's whole month
+    private static final int HISTORY_LENGTH = 200;
 
     private final MenuManager menus;
     private final MarketManager market;
@@ -279,6 +284,49 @@ public final class GuiManager {
         return true;
     }
 
+    /** Reads the player's newest trades, then opens them unless the player has opened something else since. */
+    public void openHistory(Player player) {
+        OpenView from = viewOf(player);
+        service.history(player.getUniqueId(), HISTORY_LENGTH, 0).whenComplete((trades, failure) -> {
+            if (failure != null) {
+                messages.send(player, "history.failed", "&cCould not read your trades. Please try again.");
+                return;
+            }
+            boolean nothingElse = from == null ? player.getOpenInventory().getType() == InventoryType.CRAFTING
+                    || player.getOpenInventory().getType() == InventoryType.CREATIVE : viewOf(player) != null;
+            if (player.isOnline() && !player.isDead() && nothingElse) {
+                openHistory(player, trades, 1);
+            }
+        });
+    }
+
+    void openHistory(Player player, List<BazaarDatabase.LoggedTrade> trades, int page) {
+        MenuTemplate tmpl = menus.get("bazaar_history");
+        OpenView view = new OpenView("bazaar_history", null, null);
+        view.setPage(Math.max(1, page));
+        view.setHistory(trades);
+        Inventory inv = BazaarMenuHolder.create(tmpl.size(), Text.color(tmpl.title()));
+        tmpl.applyFiller(inv);
+        placeFixedSlots(tmpl, inv, view, Map.of());
+        placeArrows(tmpl, inv, view);
+        MenuTemplate.Content content = tmpl.content();
+        if (content != null) {
+            paginate(tmpl, inv, view, trades.size(), index -> -1, (index, slot) -> {
+                BazaarDatabase.LoggedTrade trade = trades.get(index);
+                Map<String, String> ph = Map.of(
+                        "rbazaar_item", trade.itemId(),
+                        "rbazaar_item_display", service.displayName(trade.itemId()),
+                        "rbazaar_history_side", service.sideName(trade.side()),
+                        "rbazaar_history_amount", String.format("%,d", trade.quantity()),
+                        "rbazaar_history_total", service.formatPrice(trade.total()),
+                        "rbazaar_history_ago", service.ago(trade.ts()));
+                inv.setItem(slot, content.template().build(eco, ph, content.lore()));
+                view.bind(slot, resolveEffects(content.leftClick(), ph), resolveEffects(content.rightClick(), ph));
+            });
+        }
+        show(player, tmpl, inv, view);
+    }
+
     public void openProduct(Player player, String itemId) {
         MarketItem item = market.get(itemId);
         if (item == null) {
@@ -406,6 +454,7 @@ public final class GuiManager {
                 case "bazaar_buy" -> openBuy(player, v.itemId());
                 case "bazaar_search" -> openSearch(player, v.query(), v.page());
                 case "bazaar_trends" -> openTrends(player);
+                case "bazaar_history" -> openHistory(player, v.history(), v.page());
                 case "bazaar_sell_all" -> {
                     if (!openSellAll(player, v.sellAll().name(), v.sellAll().ids(), v.categoryId(), v.groupId(), v.page())) {
                         openParent(player, v);
