@@ -77,6 +77,8 @@ public final class BazaarService {
     private volatile TradeGate gate = TradeGate.OPEN;
     private Profiles profiles = Profiles.NONE;
     private Sacks sacks = Sacks.NONE;
+    // where a former coop member's things went, for a sale of theirs that is refused only after that
+    private final Map<Place, Move> movedOn = new HashMap<>();
     private final SkyblockSave saver;
     // one trade (or sell-all run) per player at a time, so a double click can't spend the same quote twice
     private final BusyGuard<UUID> busy = new BusyGuard<>();
@@ -85,6 +87,14 @@ public final class BazaarService {
     private final Set<StorageTake> storageTakes = new HashSet<>();
     private boolean stopped;
     private long storageTimeoutMillis = 30_000;
+
+    private static final long MOVE_REMEMBERED_MS = 10 * 60 * 1000L;
+
+    private record Place(UUID player, UUID profile) {
+    }
+
+    private record Move(UUID from, UUID fromProfile, Player to, UUID toProfile, long at) {
+    }
 
     public BazaarService(MarketManager market, BazaarDatabase database, DbExecutor db, PriceRefresher prices,
                          VaultHook vault, EcoHook eco, EconGuardHook guard, PluginConfig config,
@@ -685,6 +695,7 @@ public final class BazaarService {
             return CompletableFuture.completedFuture(new SellAllResult(0, 0, 0, 0, 0, refused));
         }
         UUID owner = player.getUniqueId();
+        UUID profile = profiles.active(owner);
         int firstSlot = sellAllFrom();
         // read once: every take is checked against the sacks' own count again
         Sacks.Stored inSacks = stored.isEmpty() ? Sacks.Stored.NOTHING : storedOf(player, stored.keySet().stream()
@@ -701,7 +712,8 @@ public final class BazaarService {
                 // stop when they left: the old handle's inventory was saved at quit, so taking from it pays for
                 // items they keep
                 Player current = live(player);
-                if (current == null) {
+                // or were moved to another profile, whose inventory nobody asked to sell
+                if (current == null || !Objects.equals(profile, profiles.active(owner))) {
                     return CompletableFuture.completedFuture(sofar);
                 }
                 if (item == null || !inSellAll(item)) {
@@ -710,7 +722,8 @@ public final class BazaarService {
                 CompletableFuture<SellAllResult> fromInventory = most <= 0 || held(current, id, firstSlot) <= 0
                         ? CompletableFuture.completedFuture(sofar)
                         : startSell(current, id, most, firstSlot).thenApply(sofar::plus);
-                return fromInventory.thenCompose(after -> sellStored(player, id, mostStored, inSacks, sofar, after));
+                return fromInventory.thenCompose(after -> sellStored(player, profile, id, mostStored, inSacks,
+                        sofar, after));
             });
         }
         return run.handle((result, failure) -> {
@@ -726,11 +739,12 @@ public final class BazaarService {
     }
 
     // the sacks' part of one item in a sell-all; sofar is the run before that item, after includes its inventory part
-    private CompletableFuture<SellAllResult> sellStored(Player player, String id, long amount, Sacks.Stored inSacks,
-                                                        SellAllResult sofar, SellAllResult after) {
+    private CompletableFuture<SellAllResult> sellStored(Player player, UUID profile, String id, long amount,
+                                                        Sacks.Stored inSacks, SellAllResult sofar, SellAllResult after) {
         Player current = live(player);
         boolean refused = after.blocked() > sofar.blocked() || after.retry() > sofar.retry();
-        if (amount <= 0 || refused || current == null || closed) {
+        if (amount <= 0 || refused || current == null || closed
+                || !Objects.equals(profile, profiles.active(player.getUniqueId()))) {
             return CompletableFuture.completedFuture(after);
         }
         boolean sold = after.distinctItems() > sofar.distinctItems();
@@ -1125,6 +1139,10 @@ public final class BazaarService {
                     deliverReturns(back);
                 }
             }, db.mainThread());
+            // kept for a profile whose things were moved on while the sale was still going through
+            stacks.stream().map(BazaarDatabase.PendingReturn::profile).filter(Objects::nonNull).distinct()
+                    .map(profile -> movedOn.get(new Place(owner, profile))).filter(Objects::nonNull)
+                    .forEach(this::submitMove);
         } catch (RuntimeException closing) {
             logger.log(Level.SEVERE, "Could not return " + what + " to " + seller.getName()
                     + " (" + owner + "), who left while a bazaar sale was refused. Give them back by hand.", closing);
@@ -1133,6 +1151,18 @@ public final class BazaarService {
 
     /** Moves what is kept for a player's profile to another player or profile, and hands it over if that one is active. */
     public void moveReturns(UUID from, UUID fromProfile, Player to, UUID toProfile) {
+        long now = System.currentTimeMillis();
+        movedOn.values().removeIf(old -> now - old.at() > MOVE_REMEMBERED_MS);
+        Move move = new Move(from, fromProfile, to, toProfile, now);
+        movedOn.put(new Place(from, fromProfile), move);
+        submitMove(move);
+    }
+
+    private void submitMove(Move move) {
+        UUID from = move.from();
+        UUID fromProfile = move.fromProfile();
+        Player to = move.to();
+        UUID toProfile = move.toProfile();
         db.submit("move returns of " + from, () -> database.moveReturns(from, fromProfile, to.getUniqueId(), toProfile))
                 .handleAsync((moved, failure) -> {
                     if (failure != null) {

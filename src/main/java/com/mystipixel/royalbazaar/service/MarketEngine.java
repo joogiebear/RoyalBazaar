@@ -107,10 +107,11 @@ public final class MarketEngine {
                 logger.log(Level.WARNING, "Thinning the price history failed; it is tried again after the next snapshot", e);
             }
         }
+        // a week from a whole hour on, since thinning keeps the lowest and highest of whole hours;
         // the figures only move with the history; the first step also writes them, for a fresh lease holder
         if (snapshot || !statsWritten) {
             try {
-                Map<String, double[]> stats = database.writeStats(ts - 7L * DAY_MS, ts - DAY_MS);
+                Map<String, double[]> stats = database.writeStats(hour(ts - 7L * DAY_MS), ts - DAY_MS);
                 statsWritten = true;
                 if (!stopped) {
                     onStats.accept(stats);

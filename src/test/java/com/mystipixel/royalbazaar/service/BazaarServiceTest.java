@@ -1147,6 +1147,39 @@ class BazaarServiceTest {
     }
 
     @Test
+    void itemsKeptAfterACoopPayoutStillFollowIt() throws SQLException {
+        UUID coop = UUID.randomUUID();
+        UUID own = UUID.randomUUID();
+        AtomicReference<UUID> active = onProfile(coop);
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(false);
+        for (ItemStack stack : storage.get()) {
+            if (stack != null) when(stack.serializeAsBytes()).thenReturn(new byte[]{7});
+            if (stack != null) when(stack.clone()).thenReturn(stack);
+        }
+        CompletableFuture<TradeResult> sale = service.sell(player, item.id(), Long.MAX_VALUE);
+        // kicked: moved to another profile and paid out before the sale is refused
+        active.set(own);
+        service.moveReturns(player.getUniqueId(), coop, player, own);
+        active.set(null);                       // nothing is delivered, so the row can be looked at
+        assertFalse(await(sale).ok());
+        await(db.submit("wait for the keep and the move", () -> null));
+        List<BazaarDatabase.PendingReturn> kept = database.takeReturns(player.getUniqueId(), null, stack -> { });
+        assertFalse(kept.isEmpty());
+        assertTrue(kept.stream().allMatch(stack -> own.equals(stack.profile())));
+    }
+
+    @Test
+    void sellAllStopsWhenThePlayerIsMovedToAnotherProfile() {
+        when(vault.deposit(eq(player), anyDouble())).thenReturn(true);
+        AtomicReference<UUID> active = onProfile(UUID.randomUUID());
+        AtomicInteger sacks = inSacks(100);
+        CompletableFuture<BazaarService.SellAllResult> run = service.sellAll(player, List.of(item), SellSource.BOTH);
+        active.set(UUID.randomUUID());
+        assertEquals(14, await(run).units(), "only the sale already started");
+        assertEquals(100, sacks.get());
+    }
+
+    @Test
     void returnsAreKeptWhenTheProfileChangesBeforeTheyArrive() throws SQLException {
         UUID first = UUID.randomUUID();
         AtomicReference<UUID> active = onProfile(first);

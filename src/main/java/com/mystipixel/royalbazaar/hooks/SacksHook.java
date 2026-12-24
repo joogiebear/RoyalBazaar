@@ -89,6 +89,9 @@ public final class SacksHook implements Sacks {
 
         @Override
         public void giveBack(String id, long amount) {
+            if (!api.plugin().isEnabled()) {
+                throw new IllegalStateException("RoyalSacks is not running");     // it would ignore the call
+            }
             try {
                 api.putBack().invoke(null, player.getUniqueId(), scope, sackItems.get(id), amount);
             } catch (ReflectiveOperationException e) {
@@ -108,7 +111,7 @@ public final class SacksHook implements Sacks {
                 api = new Api(sacks, type.getMethod("scope", Player.class), type.getMethod("itemId", ItemStack.class),
                         type.getMethod("amount", Player.class, String.class),
                         type.getMethod("room", Player.class, String.class),
-                        type.getMethod("take", Player.class, String.class, String.class, long.class),
+                        type.getMethod("takeDirect", Player.class, String.class, String.class, long.class),
                         type.getMethod("putBack", UUID.class, String.class, String.class, long.class));
             } catch (ReflectiveOperationException | LinkageError e) {
                 tooOld = sacks;

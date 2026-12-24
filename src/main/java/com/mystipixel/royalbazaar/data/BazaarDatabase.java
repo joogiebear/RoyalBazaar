@@ -917,13 +917,17 @@ public final class BazaarDatabase {
 
     /**
      * Each item's average mid in each of the {@code steps} spans of {@code stepMs} from {@code sinceTs} on; 0 for
-     * a span without a snapshot.
+     * a span without a snapshot. Spans of more than an hour count the first snapshot of each hour, so a price counts
+     * the same before and after {@link #thinHistory}.
      */
     public Map<String, double[]> priceSteps(long sinceTs, long stepMs, int steps) throws SQLException {
         Map<String, double[]> out = new HashMap<>();
         String divide = db.dialect() == Dialect.MYSQL ? " DIV " : " / ";
-        String sql = "SELECT item_id, (ts - " + sinceTs + ")" + divide + stepMs + " AS step, AVG(mid_price) FROM rb_history"
-                + byTimestamp() + " WHERE ts >= ? AND ts < ? GROUP BY item_id, step";
+        String range = " FROM rb_history" + byTimestamp() + " WHERE ts >= ? AND ts < ?";
+        String from = stepMs <= HOUR_MS ? range : " FROM rb_history h JOIN (SELECT item_id AS id, MIN(ts) AS first" + range
+                + " GROUP BY item_id, ts" + divide + HOUR_MS + ") x ON h.item_id = x.id AND h.ts = x.first";
+        String sql = "SELECT item_id, (ts - " + sinceTs + ")" + divide + stepMs + " AS step, AVG(mid_price)" + from
+                + " GROUP BY item_id, step";
         try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setLong(1, sinceTs);
             ps.setLong(2, sinceTs + stepMs * steps);

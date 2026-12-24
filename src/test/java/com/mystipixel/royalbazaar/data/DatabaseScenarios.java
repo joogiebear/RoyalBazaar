@@ -342,13 +342,13 @@ abstract class DatabaseScenarios {
         assertEquals(2 * (30 * 3 + 8 * 12), count(a, "rb_history"));
         assertEquals(until, b.thinHistory(0, until, true, () -> false), "nothing left to do");
         assertEquals(2 * (30 * 3 + 8 * 12), count(a, "rb_history"));
+        assertArrayEquals(graph.get(WHEAT.id()), a.priceSteps(start, 24 * hour, 2).get(WHEAT.id()), "the same graph");
         before.forEach((id, week) -> assertArrayEquals(week, assertDoesNotThrow(() -> a.weekStats(start)).get(id)));
 
         assertEquals(until, a.thinHistory(0, until, false, () -> false));
         assertEquals(2 * (30 + 8 * 12), count(a, "rb_history"));
         assertEquals(10, a.earliestMidSince(start).get(WHEAT.id()));
-        assertEquals(10, a.priceSteps(start, 24 * hour, 2).get(WHEAT.id())[0]);
-        assertEquals(graph.get(WHEAT.id()).length, 2);
+        assertArrayEquals(graph.get(WHEAT.id()), a.priceSteps(start, 24 * hour, 2).get(WHEAT.id()));
     }
 
     @Test
