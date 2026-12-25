@@ -231,6 +231,7 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         getServer().getPluginManager().registerEvents(textInput, this);
         AmountPrompt prompt = new AmountPrompt(service, orders, market, gui, messages, textInput);
         EffectDispatcher dispatcher = new EffectDispatcher(gui, service, orders, prompt, messages, market, textInput);
+        dispatcher.mayOpen(levelGate::allows);
         getServer().getPluginManager().registerEvents(new BazaarGuiListener(gui, dispatcher), this);
         getServer().getPluginManager().registerEvents(new ReturnsListener(service), this);
         // after a reload or a late start, players already online are not joining again

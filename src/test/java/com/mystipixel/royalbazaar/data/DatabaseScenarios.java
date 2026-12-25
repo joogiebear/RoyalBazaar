@@ -549,7 +549,7 @@ abstract class DatabaseScenarios {
         assertTrue(a.orders().settle("m9", true, true, 0.01));
 
         long kept = buyOrder(leaver, coop, "m3", 11, 5);
-        assertEquals(1, a.orders().deleteProfile(coop, List.of(leaver)));
+        assertEquals(1, a.orders().deleteMember(coop, owner));
         assertNull(a.orders().order(stays));
         assertNotNull(a.orders().order(kept));
         assertEquals(1, a.orders().deleteMember(coop, leaver));

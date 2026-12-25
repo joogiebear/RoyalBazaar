@@ -25,8 +25,8 @@ import java.math.RoundingMode;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -127,10 +127,13 @@ public final class OrderService {
         final UUID profile;
         final String note;
         final double purse;
+        // the first inventory this start of the server gave them: nothing else can have used their purse since
+        final boolean first;
         boolean ready;
         long retryAt;
 
-        Loaded(UUID profile, String note, double purse) {
+        Loaded(UUID profile, String note, double purse, boolean first) {
+            this.first = first;
             this.profile = profile;
             this.note = note;
             this.purse = purse;
@@ -162,6 +165,7 @@ public final class OrderService {
     private final Map<UUID, Move> byPlayer = new HashMap<>();
     private final Map<String, Move> byId = new HashMap<>();
     private final Map<UUID, Loaded> loads = new HashMap<>();
+    private final Set<UUID> seen = new HashSet<>();
     private final List<Retry> retries = new ArrayList<>();
     private boolean closed;
 
@@ -266,6 +270,11 @@ public final class OrderService {
             return messages.format("orders.price-too-low", "This item never gets cheaper than ${price} each.",
                     Map.of("price", unitPrice(up(worst))));
         }
+        double most = OrderPricing.nextBuy(item.curve(), item.ceiling());
+        if (side == TradeSide.BUY && price > most * (1 + 1e-9) && price > up(most)) {
+            return messages.format("orders.price-above-any", "This item never costs more than ${price} each.",
+                    Map.of("price", unitPrice(up(most))));
+        }
         if (side == TradeSide.SELL && price > worst) {
             return messages.format("orders.price-too-high", "This item never sells for more than ${price} each.",
                     Map.of("price", unitPrice(down(worst))));
@@ -277,6 +286,24 @@ public final class OrderService {
     public static double roundPrice(double typed) {
         return Double.isFinite(typed) && Math.abs(typed) < 1e15
                 ? BigDecimal.valueOf(typed).setScale(4, RoundingMode.HALF_UP).doubleValue() : Double.NaN;
+    }
+
+    /** A typed number, with a comma as decimal point or between thousands: 3.5, 3,5 and 10,000. NaN if it is none. */
+    public static double typed(String text) {
+        String number = text.trim();
+        if (number.indexOf(',') >= 0) {
+            boolean thousands = number.matches("[+-]?\\d{1,3}(,\\d{3})+(\\.\\d*)?");
+            boolean comma = number.matches("[+-]?(\\d*|\\d{1,3}(\\.\\d{3})+),\\d+");
+            if (!thousands && !comma) {
+                return Double.NaN;
+            }
+            number = thousands ? number.replace(",", "") : number.replace(".", "").replace(',', '.');
+        }
+        try {
+            return Double.parseDouble(number);
+        } catch (NumberFormatException e) {
+            return Double.NaN;
+        }
     }
 
     private static double up(double price) {
@@ -749,7 +776,11 @@ public final class OrderService {
             reason = messages.get("trade.reasons.closed", "The bazaar is closing. Please try again shortly.");
         } else if (loaded == null || !loaded.ready || !Objects.equals(loaded.profile, profiles.active(id))) {
             reason = messages.get("orders.loading", "Your orders are still loading. Try again in a moment.");
-        } else if (byPlayer.containsKey(id) || !bazaar.enter(id)) {
+        } else if (player.isDead()) {
+            reason = messages.get("orders.interrupted", "That was interrupted. Please try again.");
+        } else if (byPlayer.containsKey(id)) {
+            reason = messages.get("orders.saving", "Your last order is still being saved. Try again in a few seconds.");
+        } else if (!bazaar.enter(id)) {
             reason = messages.get("trade.reasons.busy", "Your last trade is still going through.");
         }
         if (reason != null) {
@@ -777,7 +808,9 @@ public final class OrderService {
 
     // the player, if the inventory they hold is still the one the hand-over started with
     private Player present(Move move) {
-        return closed || move.aborted ? null : present(move.player, move.profile);
+        Player now = closed || move.aborted ? null : present(move.player, move.profile);
+        // what is put into the inventory of someone who just died is gone when they respawn
+        return now == null || now.isDead() ? null : now;
     }
 
     private Player present(UUID player, UUID profile) {
@@ -823,6 +856,7 @@ public final class OrderService {
         logger.log(Level.SEVERE, "The economy failed on " + move.coins + " coins of a bazaar order for "
                 + player.getName() + " (" + move.player + ") and it is not clear whether they moved. Check their purse, then use "
                 + settleCommand(move.id) + ".", failure);
+        unmark(move);
         bazaar.exit(move.player);
         refuse(player, messages.get("orders.checking", "Staff have to check this order first. Please ask them."));
         double coin = vault.smallestCoin();
@@ -976,18 +1010,24 @@ public final class OrderService {
             loads.remove(id);
             return;
         }
-        Loaded loaded = new Loaded(profile, note, vault.balance(player));
+        Loaded loaded = new Loaded(profile, note, vault.balance(player), seen.add(id) && !saveFirst);
         loads.put(id, loaded);
         if (!saveFirst || note.isBlank()) {
             settleEarlier(id, loaded);
             return;
         }
-        saver.saveNowAsync(id).whenComplete((saved, failure) -> {
+        saveThenSettle(id, loaded);
+    }
+
+    private void saveThenSettle(UUID player, Loaded loaded) {
+        if (closed || loads.get(player) != loaded) {
+            return;
+        }
+        saver.saveNowAsync(player).whenComplete((saved, failure) -> {
             if (Boolean.TRUE.equals(saved)) {
-                settleEarlier(id, loaded);
-            } else if (loads.get(id) == loaded) {
-                logger.warning("Could not save " + player.getName() + "'s inventory; their bazaar orders stay closed until"
-                        + " they rejoin.");
+                settleEarlier(player, loaded);
+            } else {
+                retries.add(new Retry(clock.getAsLong() + RETRY_MS, () -> saveThenSettle(player, loaded)));
             }
         });
     }
@@ -1023,7 +1063,8 @@ public final class OrderService {
             }
             boolean here = row.server().equals(serverId);
             Boolean items = row.items() > 0 && (here || profiles.used()) ? Boolean.valueOf(has.contains(row.id())) : null;
-            Boolean coins = row.coins() <= 0 ? null : mine != null ? Boolean.TRUE : here ? coinsMoved(row, loaded.purse) : null;
+            // coins of this start of the server went through; settle() crosses them off once the economy has saved them
+            Boolean coins = row.coins() <= 0 || mine != null || !here ? null : coinsMoved(row, loaded, has);
             boolean unclear = row.coins() > 0 && mine == null && here && coins == null;
             if (unclear) {
                 logger.severe("A crash cut off a hand-over of a bazaar order of " + player + ": " + row.coins() + " coins "
@@ -1055,7 +1096,11 @@ public final class OrderService {
                     stay.remove(row.id());
                 }
                 if (mine != null) {
-                    end(mine);
+                    mine.items = 0;
+                    mine.detached = false;
+                    if (mine.coins == 0) {
+                        end(mine);
+                    }
                 }
                 done.complete(null);
             });
@@ -1071,14 +1116,18 @@ public final class OrderService {
         });
     }
 
-    // null when the purse doesn't tell
-    private Boolean coinsMoved(OrderMove row, double purse) {
-        double close = vault.smallestCoin() / 2;
-        double after = row.place() ? row.purse() - row.coins() : row.purse() + row.coins();
-        if (row.tradedSince()) {
+    // Null when the purse doesn't tell. It only tells before the player could use it again. The same purse as before
+    // proves nothing once the note was saved: they may have spent the coins, or received as many, right after.
+    private Boolean coinsMoved(OrderMove row, Loaded loaded, Set<String> note) {
+        if (row.tradedSince() || !loaded.first) {
             return null;
         }
-        return Math.abs(purse - row.purse()) < close ? Boolean.FALSE : Math.abs(purse - after) < close ? Boolean.TRUE : null;
+        double close = vault.smallestCoin() / 2;
+        double after = row.place() ? row.purse() - row.coins() : row.purse() + row.coins();
+        if (Math.abs(loaded.purse - after) < close) {
+            return Boolean.TRUE;
+        }
+        return Math.abs(loaded.purse - row.purse()) < close && !note.contains(row.id()) ? Boolean.FALSE : null;
     }
 
     // ---- profiles
@@ -1108,18 +1157,16 @@ public final class OrderService {
         }));
     }
 
-    /** A profile is gone, with what was on it. {@code keep} are former members who still get theirs. */
-    public void profileDeleted(UUID profile, Collection<UUID> keep) {
-        await(write("delete orders of profile " + profile, () -> orders.deleteProfile(profile, keep), deleted -> { }));
-    }
-
-    /** Nobody claimed what a former member had on a profile. */
-    public void forfeited(UUID profile, UUID member) {
+    /** What a player had on a profile is gone for good: they deleted it, or nobody claimed it after they left. */
+    public void deleted(UUID profile, UUID member) {
         await(write("delete orders of " + member, () -> orders.deleteMember(profile, member), deleted -> { }));
     }
 
     // RoyalSkyblock forgets about the change right after its event, so give the database a moment to have it first
-    private static void await(CompletableFuture<?> work) {
+    private void await(CompletableFuture<?> work) {
+        if (!config.ordersEnabled()) {
+            return;
+        }
         try {
             work.get(2, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
@@ -1171,20 +1218,30 @@ public final class OrderService {
                 .whenCompleteAsync((found, failure) -> { }, db.mainThread());
     }
 
-    /** Settles a hand-over by hand: whether it happened. */
-    public void settleByStaff(CommandSender staff, String moveId, boolean happened) {
+    /**
+     * Settles a hand-over by hand: whether it happened. One that another server has not given up on may still be
+     * running there, so for that one staff have to say that the server is down.
+     */
+    public void settleByStaff(CommandSender staff, String moveId, boolean happened, boolean serverIsDown) {
         double coin = vault.smallestCoin();
         long now = clock.getAsLong();
         boolean running = byId.containsKey(moveId);
         db.submit("settle hand-over " + moveId, () -> {
             OrderMove move = orders.move(moveId);
-            // one that is neither held nor old may still be running on this or another server
             if (move == null || running || !move.held() && now - move.ts() < STAFF_MAY_SETTLE_MS) {
-                return false;
+                return "";
             }
-            return orders.settle(moveId, happened, happened, coin);
-        }).handleAsync((done, failure) -> {
-            if (Boolean.TRUE.equals(done)) {
+            if (!move.held() && !move.server().equals(serverId) && !serverIsDown) {
+                return move.server();
+            }
+            orders.settle(moveId, happened, happened, coin);
+            return null;
+        }).handleAsync((refusal, failure) -> {
+            if (failure == null && refusal != null && !refusal.isEmpty()) {
+                messages.send(staff, "orders.admin.other-server", "&c{id} belongs to the server {server}, which settles it when"
+                        + " the player is back there. Only if that server is gone, add confirm to the command.",
+                        Map.of("id", moveId, "server", refusal));
+            } else if (failure == null && refusal == null) {
                 logger.info(staff.getName() + " settled the order hand-over " + moveId + " as " + (happened ? "done" : "undone") + ".");
                 messages.send(staff, "orders.admin.settled", "&aSettled {id}.", Map.of("id", moveId));
             } else {
@@ -1224,6 +1281,9 @@ public final class OrderService {
      */
     public void close() {
         closed = true;
+        List<Retry> left = List.copyOf(retries);
+        retries.clear();
+        left.forEach(retry -> retry.work().run());
         for (Move move : byId.values()) {
             if (move.moved() && !move.settling && (move.coins > 0 || move.saved)) {
                 Boolean items = move.items == 0 || move.saved ? Boolean.TRUE : null;

@@ -187,16 +187,13 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
             plugin.messages().send(sender, "unknown-item", "&cUnknown item: {item}", Map.of("item", args[2]));
             return;
         }
-        long amount;
-        double price;
-        try {
-            amount = Long.parseLong(args[3].replace(",", ""));
-            price = Double.parseDouble(args[4].replace(",", ""));
-        } catch (NumberFormatException e) {
+        double amount = OrderService.typed(args[3]);
+        double price = OrderService.typed(args[4]);
+        if (amount != Math.rint(amount) || Double.isNaN(price)) {
             plugin.messages().send(sender, "not-a-number", "&cNot a number.");
             return;
         }
-        orders.place(player, buy ? TradeSide.BUY : TradeSide.SELL, item.id(), amount, price);
+        orders.place(player, buy ? TradeSide.BUY : TradeSide.SELL, item.id(), (long) amount, price);
     }
 
     // /bazaar admin orders <player>
@@ -229,9 +226,11 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
             }
             for (OrderMove move : found.getValue()) {
                 plugin.messages().send(sender, "orders.admin.move-line", "&cHand-over {id} of order #{order} is open: &f{items} items"
-                                + " &cand &e${coins} {direction}&c, purse before it &e${purse}&c, on {server}.",
+                                + " &cand &e${coins} {direction}&c, purse before it &e${purse}&c, on {server}. {state}",
                         Map.of("id", move.id(), "order", String.valueOf(move.orderId()), "items", String.valueOf(move.items()),
                                 "coins", fmt(move.coins()), "purse", fmt(move.purse()), "server", move.server(),
+                                "state", move.held() ? plugin.messages().get("orders.admin.held", "Staff have to settle it.")
+                                        : plugin.messages().get("orders.admin.waiting", "It settles by itself."),
                                 "direction", move.place() ? plugin.messages().get("orders.admin.into", "into the order")
                                         : plugin.messages().get("orders.admin.out", "to the player")));
             }
@@ -272,8 +271,9 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
             return;
         }
         if (args.length >= 2 && args[1].equalsIgnoreCase("order-settle")) {
-            if (args.length == 4 && (args[3].equalsIgnoreCase("done") || args[3].equalsIgnoreCase("undo"))) {
-                orders.settleByStaff(sender, args[2], args[3].equalsIgnoreCase("done"));
+            boolean confirm = args.length == 5 && args[4].equalsIgnoreCase("confirm");
+            if ((args.length == 4 || confirm) && (args[3].equalsIgnoreCase("done") || args[3].equalsIgnoreCase("undo"))) {
+                orders.settleByStaff(sender, args[2], args[3].equalsIgnoreCase("done"), confirm);
             } else {
                 plugin.messages().send(sender, "orders.admin.settle-usage", "&cUsage: /bazaar admin order-settle <hand-over> <done|undo>");
             }

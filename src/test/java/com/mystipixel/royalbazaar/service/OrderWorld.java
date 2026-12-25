@@ -94,6 +94,122 @@ final class OrderWorld {
     int maxOpen = 7;
     Duration lifetime = Duration.ofDays(7);
     String serverId = "one";
+    /** one purse for all profiles, as with most economies */
+    boolean sharedPurse;
+    final Home wallet = new Home();
+    /** the server the player is connected to */
+    String at = "one";
+
+    /** the economy writes every change at once */
+    boolean instantEco;
+
+    /** One of several servers on the same database, profiles and economy. */
+    record Srv(OrderService orders, OrderEngine engine, BazaarService bazaar, Deque<Runnable> db, Deque<Runnable> main,
+               Deque<Runnable> saves) {
+    }
+
+    final Map<String, Srv> servers = new HashMap<>();
+
+    /** Makes the fields point at that server, starting it if it is not there. */
+    void use(String name) {
+        servers.put(serverId, new Srv(orders, engine, bazaar, dbWork, mainWork, saveWork));
+        serverId = name;
+        Srv srv = servers.get(name);
+        if (srv == null) {
+            boolean was = online;
+            boot();
+            online = was;
+        } else {
+            orders = srv.orders();
+            engine = srv.engine();
+            bazaar = srv.bazaar();
+            dbWork = srv.db();
+            mainWork = srv.main();
+            saveWork = srv.saves();
+        }
+    }
+
+    /** The plugin is disabled and enabled again while the server runs. */
+    void reload(boolean savesLand) {
+        orders.close();
+        while (!dbWork.isEmpty() || !mainWork.isEmpty()) {
+            step(dbWork);
+            step(mainWork);
+        }
+        if (savesLand) {
+            while (step(saveWork)) {
+                // RoyalSkyblock goes on writing
+            }
+        }
+        purses().forEach(this::savePurse);
+        boolean was = online;
+        boot();
+        online = was;
+        if (online) {
+            orders.resumed(player);
+        }
+    }
+
+    /** The player goes to another server: the one they leave writes their inventory, the other reads it. */
+    void hop(String to) {
+        use(at);
+        while (step(saveWork)) {
+            // earlier saves of this server land before its last one
+        }
+        home().disk = snapshot(home());
+        orders.left(id);
+        online = false;
+        use(to);
+        at = to;
+        online = true;
+        orders.loaded(player);
+    }
+
+    /** Only this server goes down. */
+    void crashOnly(String name) {
+        use(name);
+        boolean was = online;
+        boot();
+        online = was;
+        if (at.equals(name)) {
+            online = false;
+            homes.values().forEach(OrderWorld::restore);
+        }
+    }
+
+    void secondEverywhere() {
+        now += 1000;
+        String back = serverId;
+        for (String name : List.copyOf(servers.keySet())) {
+            use(name);
+            orders.tick();
+        }
+        use(back);
+    }
+
+    void drainEverywhere() {
+        String back = serverId;
+        boolean ran = true;
+        while (ran) {
+            ran = false;
+            for (String name : List.copyOf(servers.keySet())) {
+                use(name);
+                while (step(dbWork) | step(saveWork) | step(mainWork)) {
+                    ran = true;
+                }
+            }
+        }
+        use(back);
+    }
+
+    Home purse() {
+        return sharedPurse ? wallet : home();
+    }
+
+    java.util.Collection<Home> purses() {
+        return sharedPurse ? List.of(wallet) : homes.values();
+    }
+
 
     Deque<Runnable> dbWork = new ArrayDeque<>();
     Deque<Runnable> mainWork = new ArrayDeque<>();
@@ -134,8 +250,9 @@ final class OrderWorld {
         Deque<Runnable> main = mainWork = new ArrayDeque<>();
         Deque<Runnable> saves = saveWork = new ArrayDeque<>();
         online = false;
+        String me = serverId;
         Server server = mock(Server.class, withSettings().stubOnly());
-        when(server.getPlayer(any(UUID.class))).thenAnswer(i -> online && id.equals(i.getArgument(0)) ? player : null);
+        when(server.getPlayer(any(UUID.class))).thenAnswer(i -> online && me.equals(at) && id.equals(i.getArgument(0)) ? player : null);
         MainThread mainThread = main::add;
         DbExecutor executor = mock(DbExecutor.class, withSettings().stubOnly());
         when(executor.mainThread()).thenReturn(mainThread);
@@ -158,11 +275,11 @@ final class OrderWorld {
         when(vault.smallestCoin()).thenAnswer(i -> smallest);
         when(vault.charge(anyDouble())).thenAnswer(i -> Math.ceil((double) i.getArgument(0) / smallest - 1e-6) * smallest);
         when(vault.payout(anyDouble())).thenAnswer(i -> Math.floor((double) i.getArgument(0) / smallest + 1e-6) * smallest);
-        when(vault.balance(any())).thenAnswer(i -> home().coins);
+        when(vault.balance(any())).thenAnswer(i -> purse().coins);
         when(vault.formatTotal(anyDouble())).thenAnswer(i -> String.valueOf((double) i.getArgument(0)));
-        when(vault.has(any(), anyDouble())).thenAnswer(i -> home().coins >= (double) i.getArgument(1));
+        when(vault.has(any(), anyDouble())).thenAnswer(i -> purse().coins >= (double) i.getArgument(1));
         when(vault.withdraw(any(), anyDouble())).thenAnswer(i -> {
-            if (home().coins < (double) i.getArgument(1)) {
+            if (purse().coins < (double) i.getArgument(1)) {
                 return false;
             }
             pay(-(double) i.getArgument(1));
@@ -200,7 +317,7 @@ final class OrderWorld {
 
             @Override
             public UUID active(UUID who) {
-                return online ? profile : null;
+                return online && me.equals(at) ? profile : null;
             }
         } : Profiles.NONE;
         SavedNotes notes = new SavedNotes() {
@@ -211,20 +328,23 @@ final class OrderWorld {
 
             @Override
             public String read(UUID who) {
-                return online ? home().note : null;
+                return online && me.equals(at) ? home().note : null;
             }
 
             @Override
             public boolean write(UUID who, String note) {
+                if (!(online && me.equals(at))) {
+                    return false;
+                }
                 home().note = note;
-                return online;
+                return true;
             }
         };
         SkyblockSave saver = mock(SkyblockSave.class, withSettings().stubOnly());
         when(saver.canConfirm()).thenReturn(true);
         when(saver.saveNowAsync(any())).thenAnswer(i -> {
             CompletableFuture<Boolean> done = new CompletableFuture<>();
-            if (!online || failSaves) {
+            if (!online || !me.equals(at) || failSaves) {
                 done.complete(false);
                 return done;
             }
@@ -264,12 +384,16 @@ final class OrderWorld {
         if (economyThrows) {
             throw new IllegalStateException("The economy is away");
         }
-        home.coins += coins;
-        home.moves.add(marked.getLast());
-        dirty(home);
+        purse().coins += coins;
+        purse().moves.add(marked.getLast());
+        dirty(purse());
     }
 
     private void dirty(Home home) {
+        if (instantEco) {
+            savePurse(home);
+            return;
+        }
         if (home.purseChanged < 0) {
             home.purseChanged = now;
         }
@@ -277,9 +401,9 @@ final class OrderWorld {
 
     /** Another plugin pays the player. */
     void income(double coins) {
-        home().coins += coins;
-        home().income += coins;
-        dirty(home());
+        purse().coins += coins;
+        purse().income += coins;
+        dirty(purse());
     }
 
     void savePurse(Home home) {
@@ -307,8 +431,8 @@ final class OrderWorld {
     /** The server goes down without saving anything more. */
     void crash() {
         boot();
-        homes.values().forEach(home -> {
-            restore(home);
+        homes.values().forEach(OrderWorld::restore);
+        purses().forEach(home -> {
             home.coins = home.purseDisk.coins();
             home.income = home.purseDisk.income();
             home.moves.clear();
@@ -324,10 +448,8 @@ final class OrderWorld {
             step(dbWork);
             step(mainWork);
         }
-        homes.values().forEach(home -> {
-            home.disk = snapshot(home);
-            savePurse(home);
-        });
+        homes.values().forEach(home -> home.disk = snapshot(home));
+        purses().forEach(this::savePurse);
         crash();
     }
 
@@ -374,7 +496,7 @@ final class OrderWorld {
     /** One second: the economy writes its file within 3 seconds of a change. */
     void second() {
         now += 1000;
-        for (Home home : homes.values()) {
+        for (Home home : purses()) {
             if (home.purseChanged >= 0 && now - home.purseChanged >= 2000) {
                 savePurse(home);
             }
@@ -395,7 +517,7 @@ final class OrderWorld {
     void staff() throws SQLException {
         for (OrderMove move : database.orders().movesOfAnyProfile(id)) {
             if (move.held()) {
-                orders.settleByStaff(mock(CommandSender.class), move.id(), homes.get(move.profile()).moves.contains(move.id()));
+                orders.settleByStaff(mock(CommandSender.class), move.id(), (sharedPurse ? wallet : homes.get(move.profile())).moves.contains(move.id()), false);
                 drain();
             }
         }
@@ -436,7 +558,7 @@ final class OrderWorld {
 
     /** The same for coins. */
     double coins() throws SQLException {
-        double all = homes.values().stream().mapToDouble(home -> home.coins - home.income).sum() - ledger("total");
+        double all = purses().stream().mapToDouble(home -> home.coins - home.income).sum() - ledger("total");
         for (Order order : stored()) {
             all += order.coinsReady() + (order.status().ended() ? 0 : Math.max(0, order.held() - order.traded()));
         }

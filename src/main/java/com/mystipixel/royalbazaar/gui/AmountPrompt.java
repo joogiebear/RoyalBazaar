@@ -145,12 +145,7 @@ public final class AmountPrompt {
             gui.openProduct(player, itemId);
             return null;
         }
-        double number;
-        try {
-            number = Double.parseDouble(typed.replace(",", "").trim());
-        } catch (NumberFormatException e) {
-            number = Double.NaN;
-        }
+        double number = OrderService.typed(typed);
         if (!Double.isFinite(number)) {
             messages.send(player, "not-a-number", "&cNot a number.");
         } else if (number <= 0) {

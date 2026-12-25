@@ -349,7 +349,9 @@ orders:
   what has not traded yet. What an order trades for less than the player's price is theirs too.
 - **An order moves the price like any other trade** and never trades past the player's price. It fills a part, waits
   until the price comes back, and goes on. Orders with the better price go first, then the older ones.
-- **Nobody trades at a price that can't happen.** A price outside the item's floor and ceiling is refused.
+- **A price that can't happen is refused:** buying for less than the item's floor or more than its ceiling, selling for
+  more than its ceiling.
+- After placing or collecting, a player can start the next hand-over a few seconds later, once this one is saved.
 - The sell tax and the plain spread count. A mayor's discount doesn't, because the player may be offline.
 - Frozen items, items taken out of the bazaar and turned-off directions wait. Orders also wait while
   `orders.enabled` is off, and players can still cancel and collect them.
@@ -420,12 +422,12 @@ your `messages.yml`; copy the `orders:` section from the jar to change them.
 
 ### After a crash
 
-Coins and items are never just gone: every hand-over between a player and an order is written down first, and settled
-when the player is back after a crash. Items are always settled by themselves. Coins are settled by looking at the
-player's purse. If something else changed the purse in the same moment, that doesn't tell enough: the order is then
-held for staff, and the console says what was going on and which command to use. `/bz admin orders <player>` lists
-such hand-overs too. Look whether the coins moved, then run `/bz admin order-settle <hand-over> done`, or `undo` if
-they did not.
+Every hand-over between a player and an order is written down first, and settled when the player is back on that server
+after a crash. Items are always settled by themselves. Coins are settled by looking at the player's purse. If that
+doesn't tell for certain, the order is held for staff, and the console says what was going on and which command to
+use. `/bz admin orders <player>` lists such hand-overs too. Look whether the coins moved, then run
+`/bz admin order-settle <hand-over> done`, or `undo` if they did not. For a hand-over of another server that is gone
+for good, add `confirm`.
 
 ## EcoShop anchoring
 

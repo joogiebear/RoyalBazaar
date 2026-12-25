@@ -17,6 +17,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /** Runs the effect list bound to a clicked slot. Unknown effect ids are ignored so a typo can't break a menu. */
 public final class EffectDispatcher {
@@ -24,6 +25,7 @@ public final class EffectDispatcher {
     private final GuiManager gui;
     private final BazaarService service;
     private final OrderService orders;
+    private Predicate<Player> mayOpen = player -> true;
     private final AmountPrompt prompt;
     private final MessageManager messages;
     private final MarketManager market;
@@ -311,6 +313,11 @@ public final class EffectDispatcher {
 
     // parent is worked out from the open view, not fixed per menu: a product can be reached from a
     // group or from a search
+    /** Who may open the bazaar. Whoever refuses has told the player. Set once in onEnable. */
+    public void mayOpen(Predicate<Player> allowed) {
+        this.mayOpen = allowed;
+    }
+
     private void goBack(Player player) {
         OpenView view = gui.viewOf(player);
         if (view == null) {
@@ -339,6 +346,11 @@ public final class EffectDispatcher {
         }
         if (view.groupId() != null && view.categoryId() != null) {
             gui.openCategory(player, view.categoryId(), 1);
+            return;
+        }
+        // the orders open at any level, the bazaar behind them doesn't
+        if (view.orders() != null && !mayOpen.test(player)) {
+            player.closeInventory();
             return;
         }
         gui.openDefault(player);

@@ -132,7 +132,9 @@ orders:
   invalid-price: "The price must be a positive number."
   # a price outside the item's floor and ceiling would never be reached
   price-too-low: "This item never gets cheaper than ${price} each."
+  price-above-any: "This item never costs more than ${price} each."
   price-too-high: "This item never sells for more than ${price} each."
+  saving: "Your last order is still being saved. Try again in a few seconds."
   interrupted: "That was interrupted. Please try again."
   cannot-cancel: "That order can't be cancelled any more."
   gone: "That order is no longer there."
@@ -171,7 +173,9 @@ orders:
     none: "&7{player} has no orders."
     line: "&e#{id} {side}&7: &f{filled}/{amount} {item} &7at &e${price}&7, to collect: &f{items} &7and &e${coins}&7. {status} &8{profile}"
     # {direction} is into or out
-    move-line: "&cHand-over {id} of order #{order} is open: &f{items} items &cand &e${coins} {direction}&c, purse before it &e${purse}&c, on {server}."
+    move-line: "&cHand-over {id} of order #{order} is open: &f{items} items &cand &e${coins} {direction}&c, purse before it &e${purse}&c, on {server}. {state}"
+    held: "Staff have to settle it."
+    waiting: "It settles by itself."
     into: "into the order"
     out: "to the player"
     not-online: "&c{player} is not online here."
@@ -179,6 +183,7 @@ orders:
     give-usage: "&cUsage: /bazaar admin order-give <order> <player>"
     settled: "&aSettled {id}."
     not-settled: "&cNothing to settle is called {id}, or it is still going through."
+    other-server: "&c{id} belongs to the server {server}, which settles it when the player is back there. Only if that server is gone, add confirm to the command."
     given: "&aOrder {id} now belongs to {player}."
     not-given: "&cOrder {id} was not moved: it doesn't exist, or it is still being handed over."
 

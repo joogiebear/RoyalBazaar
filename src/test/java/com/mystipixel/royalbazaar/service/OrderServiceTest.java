@@ -133,6 +133,7 @@ class OrderServiceTest {
         assertFalse(place(TradeSide.SELL, 101, 15), "not enough items");
         assertFalse(place(TradeSide.BUY, 5, 0.5), "below the floor");
         assertFalse(place(TradeSide.SELL, 5, 200), "above the ceiling");
+        assertFalse(place(TradeSide.BUY, 5, 150), "more than it can ever cost");
         world.maxOpen = 1;
         assertTrue(place(TradeSide.BUY, 1, 5));
         world.pass(4);
@@ -157,6 +158,19 @@ class OrderServiceTest {
         assertEquals(List.of(), world.stored());
         assertFalse(world.bazaar.trading(world.id), "and nothing stays locked");
         assertTrue(place(TradeSide.BUY, 10, 5));
+    }
+
+    @Test
+    void typedNumbers() {
+        assertEquals(3.5, OrderService.typed("3.5"));
+        assertEquals(3.5, OrderService.typed(" 3,5 "));
+        assertEquals(3.5, OrderService.typed("3,50"));
+        assertEquals(10_000, OrderService.typed("10,000"));
+        assertEquals(1_234_567.8, OrderService.typed("1,234,567.8"));
+        assertEquals(1234.5, OrderService.typed("1.234,5"));
+        for (String wrong : List.of("", "x", "1,2,3", "1,23.4", ",", "1,,5")) {
+            assertTrue(Double.isNaN(OrderService.typed(wrong)), wrong);
+        }
     }
 
     @Test

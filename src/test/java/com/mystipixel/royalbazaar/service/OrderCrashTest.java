@@ -8,8 +8,10 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Random;
 import java.util.UUID;
 
@@ -26,6 +28,7 @@ class OrderCrashTest {
     @TempDir
     Path dir;
 
+    // half the rounds with profiles have one purse for both, and each round some saves, database steps or payments fail
     @ParameterizedTest
     @CsvSource({"false,0.01", "true,0.01", "false,1"})
     void nothingIsMadeOrLost(boolean withProfiles, double smallest) throws Exception {
@@ -33,8 +36,9 @@ class OrderCrashTest {
             long seed = 1000L * round + (withProfiles ? 1 : 0) + (smallest == 1 ? 2 : 0);
             Path folder = Files.createDirectory(dir.resolve("s" + seed));
             OrderWorld world = new OrderWorld(folder, withProfiles);
+            world.sharedPurse = withProfiles && round % 2 == 0;
             world.smallest = smallest;
-            world.lifetime = round % 4 == 0 ? java.time.Duration.ofSeconds(20) : null;
+            world.lifetime = round % 4 == 0 ? Duration.ofSeconds(20) : null;
             List<String> trace = new ArrayList<>();
             try {
                 play(world, new Random(seed), trace);
@@ -55,11 +59,11 @@ class OrderCrashTest {
         }
         for (UUID profile : profiles) {
             world.profile = profile;
-            world.home().coins = 5000;
+            world.purse().coins = 5000;
             world.give("plain", 100);
             world.give("named", 60);
             world.home().disk = OrderWorld.snapshot(world.home());
-            world.savePurse(world.home());
+            world.savePurse(world.purse());
         }
         long items = world.items();
         double coins = world.coins();
@@ -70,12 +74,16 @@ class OrderCrashTest {
                 trace.add(step + ": " + did);
             }
         }
+        world.failSaves = false;
+        world.failDatabase = false;
+        world.economyThrows = false;
         if (!world.online) {
             world.join();
         }
         world.drain();
+        world.pass(30);
         for (UUID profile : profiles) {
-            if (!java.util.Objects.equals(world.profile, profile)) {
+            if (!Objects.equals(world.profile, profile)) {
                 world.switchTo(profile);
             }
             world.pass(45);
@@ -95,7 +103,7 @@ class OrderCrashTest {
         }
         // and everything can still be taken out
         for (UUID profile : profiles) {
-            if (!java.util.Objects.equals(world.profile, profile)) {
+            if (!Objects.equals(world.profile, profile)) {
                 world.switchTo(profile);
                 world.drain();
             }
@@ -125,6 +133,24 @@ class OrderCrashTest {
     }
 
     private static String act(OrderWorld world, Random random, List<UUID> profiles) throws Exception {
+        int trouble = random.nextInt(100);
+        if (trouble < 3) {
+            world.failSaves = !world.failSaves;
+            return "saves fail: " + world.failSaves;
+        } else if (trouble < 5) {
+            world.failDatabase = !world.failDatabase;
+            return "database fails: " + world.failDatabase;
+        } else if (trouble < 7) {
+            world.economyThrows = !world.economyThrows;
+            return "economy fails: " + world.economyThrows;
+        } else if (trouble < 9 && world.online && profiles.size() > 1) {
+            world.switchTo(profiles.get(world.profile.equals(profiles.getFirst()) ? 1 : 0));
+            return "forced switch";
+        } else if (trouble < 10) {
+            boolean savesLand = random.nextBoolean();
+            world.reload(savesLand);
+            return "plugin reload " + savesLand;
+        }
         int dice = random.nextInt(100);
         if (dice < 22) {
             OrderWorld.step(world.dbWork);
@@ -154,7 +180,7 @@ class OrderCrashTest {
         }
         if (!world.online) {
             world.join();
-            return "join " + world.home().note + " purse " + world.home().coins;
+            return "join " + world.home().note + " purse " + world.purse().coins;
         }
         if (dice < 74) {
             TradeSide side = random.nextBoolean() ? TradeSide.BUY : TradeSide.SELL;

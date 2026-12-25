@@ -16,10 +16,7 @@ import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
 
 import java.lang.reflect.Method;
-import java.util.Collection;
-import java.util.HashSet;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.logging.Level;
@@ -213,14 +210,13 @@ public final class SkyblockProfiles implements Profiles, SavedNotes, Listener {
         }
     }
 
+    // Only the owner's: a member who left keeps theirs until RoyalSkyblock pays them out or drops the claim. The
+    // event names just the members of the last moment, not those who left before.
     void deleted(Event event) {
         UUID profile = get(event, "getProfileId", UUID.class);
-        Collection<?> former = get(event, "getFormerMembers", Collection.class);
-        // without the list nobody can say whose orders must stay
-        if (profile != null && former != null && orders != null) {
-            Set<UUID> keep = new HashSet<>();
-            former.forEach(member -> keep.add((UUID) member));
-            orders.profileDeleted(profile, keep);
+        UUID owner = get(event, "getOwner", UUID.class);
+        if (profile != null && owner != null && orders != null) {
+            orders.deleted(profile, owner);
         }
     }
 
@@ -228,7 +224,7 @@ public final class SkyblockProfiles implements Profiles, SavedNotes, Listener {
         UUID profile = get(event, "getProfileId", UUID.class);
         UUID former = get(event, "getFormerMember", UUID.class);
         if (profile != null && former != null && orders != null) {
-            orders.forfeited(profile, former);
+            orders.deleted(profile, former);
         }
     }
 

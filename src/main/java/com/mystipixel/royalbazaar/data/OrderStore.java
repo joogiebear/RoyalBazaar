@@ -17,7 +17,6 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -29,6 +28,8 @@ import java.util.UUID;
 public final class OrderStore {
 
     private static final long HOUR_MS = 60L * 60L * 1000L;
+    // what rounding to whole coins can add
+    private static final double ROUNDING = 1e-5;
     private static final String COLUMNS = "o.id, o.player, o.profile, o.item_id, o.side, o.price, o.qty, o.filled,"
             + " o.held, o.traded, o.items_ready, o.coins_ready, o.returned, o.reported, o.status, o.created, o.expires";
     private static final String SELECT = "SELECT " + COLUMNS
@@ -179,7 +180,7 @@ public final class OrderStore {
         return db.inTransaction(tx -> {
             Order order = locked(tx, id);
             if (order == null || !order.player().equals(player) || !Objects.equals(order.profile(), profile)
-                    || order.moving() || move.items() > order.items() || move.coins() > order.coinsReady() + 1e-9) {
+                    || order.moving() || move.items() > order.items() || move.coins() > order.coinsReady() + ROUNDING) {
                 return null;
             }
             boolean buy = order.side() == TradeSide.BUY;
@@ -579,21 +580,6 @@ public final class OrderStore {
             ps.setLong(3, id);
             ps.executeUpdate();
         }
-    }
-
-    /** Deletes a profile's orders with everything in them, except those of {@code keep}. */
-    public int deleteProfile(UUID profile, Collection<UUID> keep) throws SQLException {
-        return db.inTransaction(tx -> {
-            int deleted = 0;
-            for (long id : ids(tx, "profile = ?", profile.toString())) {
-                Order order = locked(tx, id);
-                if (order != null && !keep.contains(order.player())) {
-                    delete(tx, id);
-                    deleted++;
-                }
-            }
-            return deleted;
-        });
     }
 
     /** Deletes one player's orders on a profile with everything in them. */

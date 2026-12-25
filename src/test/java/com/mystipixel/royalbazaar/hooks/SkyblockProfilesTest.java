@@ -41,6 +41,7 @@ class SkyblockProfilesTest {
         public UUID getToProfile() { return two; }
         public UUID getProfileId() { return one; }
         public UUID getFormerMember() { return two; }
+        public UUID getOwner() { return two; }
         public boolean isForced() { return forced; }
         public void setCancelled(boolean cancel) { cancelled = cancel; }
         public void setDenyMessage(String text) { denied = text; }
@@ -149,6 +150,8 @@ class SkyblockProfilesTest {
         verify(orders).moved(id, one, id, two);
         profiles.claim(new Fired(player, one, two, false));
         verify(orders).moved(two, one, id, one);
+        profiles.deleted(new Fired(player, one, two, false));
+        verify(orders).deleted(one, two);
         when(orders.holds(id)).thenReturn(true);
         Fired unsaved = new Fired(player, null, null, false);
         profiles.preSwitch(unsaved);
