@@ -29,7 +29,7 @@ libraries:
 commands:
   bazaar:
     description: Open the Bazaar.
-    usage: /bazaar [sellall [category]|history|price <item>|reload|admin [<set|freeze|unfreeze|reset|flow|history> <item|player> [mid|page]]]
+    usage: /bazaar [sellall [category]|history|orders|order <buy|sell> <item> <amount> <price>|price <item>|reload|admin [<set|freeze|unfreeze|reset|flow|history|orders|order-settle|order-give> <item|player> [mid|page]]]
     aliases: [bz, rbazaar]
 permissions:
   royalbazaar.use:

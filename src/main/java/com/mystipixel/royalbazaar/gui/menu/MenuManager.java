@@ -36,6 +36,8 @@ public final class MenuManager {
         byId.put("bazaar_buy", load("bazaar_buy.yml", "&f%rbazaar_item_display% &7» &fInstant Buy", 3));
         byId.put("bazaar_sell_all", load("bazaar_sell_all.yml", "&fSell All &7» &f%rbazaar_sell_all_scope%", 6));
         byId.put("bazaar_history", load("bazaar_history.yml", "&fBazaar &7» &fYour Trades", 6));
+        byId.put("bazaar_orders", load("bazaar_orders.yml", "&fBazaar &7» &fYour Orders", 6));
+        byId.put("bazaar_order_confirm", load("bazaar_order_confirm.yml", "&f%rbazaar_item_display% &7» &fPlace Order", 3));
         byId.put("bazaar_trends", load("bazaar_trends.yml", "&8Bazaar &7» &fMarket Trends", 6));
     }
 

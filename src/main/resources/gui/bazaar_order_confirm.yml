@@ -1,0 +1,66 @@
+# Shown before a buy or sell order is placed.
+#
+# Besides the item's own placeholders: %rbazaar_order_side%, %rbazaar_order_amount%, %rbazaar_order_price%,
+# %rbazaar_order_current_price%, %rbazaar_order_total% (coins a buy order holds, or the least a sell order brings
+# in), %rbazaar_order_fills_now% (how many trade right away at this price), %rbazaar_order_ends%
+# Click ids: rbazaar_order_confirm, rbazaar_back, close_inventory
+
+title: "&f%rbazaar_item_display% &7» &fPlace Order"
+command: []
+rows: 3
+
+sounds:
+  open:
+    enabled: true
+    name: UI_BUTTON_CLICK
+    volume: 0.7
+    pitch: 1.2
+
+pages:
+  - page: 1
+    mask:
+      items:
+        - black_stained_glass_pane
+      pattern:
+        - "111111111"
+        - "111111111"
+        - "111111111"
+
+slots:
+  - item: "%rbazaar_item% name:\"%rbazaar_order_side% &f%rbazaar_order_amount% %rbazaar_item_display%\""
+    lore:
+      - ""
+      - "&7Your price: &e$%rbazaar_order_price% &7each"
+      - "&7Price now: &e$%rbazaar_order_current_price% &7each"
+      - "&7In total: &e$%rbazaar_order_total%"
+      - ""
+      - "&7Fills right away: about &f%rbazaar_order_fills_now%"
+      - "&7Ends after: &f%rbazaar_order_ends%"
+    row: 2
+    column: 4
+
+  - item: lime_dye name:"&aPlace Order"
+    lore:
+      - "&7The coins or items leave you now."
+      - "&7Collect with &f/bazaar orders&7, or"
+      - "&7cancel there to get them back."
+      - ""
+      - "&eClick to place"
+    row: 2
+    column: 6
+    left-click:
+      - id: rbazaar_order_confirm
+
+  - item: arrow name:"&7« Back"
+    lore: []
+    row: 3
+    column: 4
+    left-click:
+      - id: rbazaar_back
+
+  - item: barrier name:"&cClose"
+    lore: []
+    row: 3
+    column: 6
+    left-click:
+      - id: close_inventory

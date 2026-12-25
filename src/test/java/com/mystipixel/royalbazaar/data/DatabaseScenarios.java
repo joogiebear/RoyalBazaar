@@ -403,4 +403,229 @@ abstract class DatabaseScenarios {
         a.snapshotIfDue(ids, 9_000, 0);
         assertArrayEquals(new double[]{15, 0, 20, 0}, a.priceSteps(1_000, 1_000, 4).get(WHEAT.id()), 1e-9);
     }
+
+    // ---- buy and sell orders
+
+    private static OrderStore.NewMove move(String id, int items, double coins) {
+        return new OrderStore.NewMove(id, "one", "run", items, coins, 500);
+    }
+
+    private long buyOrder(UUID player, UUID profile, String move, double price, int qty) throws SQLException {
+        long id = a.orders().place(new OrderStore.NewOrder(player, profile, WHEAT.id(), TradeSide.BUY, price, qty,
+                price * qty, 0), List.of(), move(move, 0, price * qty), 7);
+        assertTrue(a.orders().settle(move, true, true, 0.01));
+        return id;
+    }
+
+    private long sellOrder(UUID player, UUID profile, String move, double price, int... lots) throws SQLException {
+        List<OrderStore.Lot> stacks = new ArrayList<>();
+        int qty = 0;
+        for (int lot : lots) {
+            stacks.add(new OrderStore.Lot(new byte[]{(byte) stacks.size()}, lot));
+            qty += lot;
+        }
+        long id = a.orders().place(new OrderStore.NewOrder(player, profile, WHEAT.id(), TradeSide.SELL, price, qty, 0, 0),
+                stacks, move(move, qty, 0), 7);
+        assertTrue(a.orders().settle(move, true, true, 0.01));
+        return id;
+    }
+
+    @Test
+    void anOrderOpensOnceItsHandOverIsSettledAndIsGoneWhenItNeverHappened() throws SQLException {
+        UUID player = UUID.randomUUID();
+        OrderStore.NewOrder order = new OrderStore.NewOrder(player, null, WHEAT.id(), TradeSide.BUY, 11, 5, 55, 0);
+        long id = a.orders().place(order, List.of(), move("m1", 0, 55), 7);
+        assertEquals(Order.Status.PLACING, b.orders().order(id).status());
+        assertTrue(b.orders().order(id).moving());
+        assertEquals(List.of(), b.orders().open(), "not paid for yet");
+        assertNull(b.orders().cancel(id, player, null));
+        assertTrue(b.orders().settle("m1", null, true, 0.01));
+        assertTrue(b.orders().settle("m1", null, false, 0.01), "settling again changes nothing");
+        assertEquals(Order.Status.OPEN, a.orders().order(id).status());
+
+        long never = a.orders().place(order, List.of(), move("m2", 0, 55), 7);
+        assertTrue(a.orders().settle("m2", null, false, 0.01));
+        assertNull(a.orders().order(never));
+        assertEquals(-1, a.orders().place(order, List.of(), move("m3", 0, 55), 1), "no more than the limit");
+        assertNull(a.orders().move("m3"));
+        assertTrue(a.orders().place(new OrderStore.NewOrder(player, UUID.randomUUID(), WHEAT.id(), TradeSide.BUY, 11, 5,
+                55, 0), List.of(), move("m4", 0, 55), 1) > 0, "each profile has its own limit");
+    }
+
+    @Test
+    void ordersFillToTheirLimitAndMoveThePrice() throws SQLException {
+        UUID player = UUID.randomUUID();
+        long id = buyOrder(player, null, "m1", 11, 500);
+        StateRow after = b.orders().fill(WHEAT, List.of(id), List.of()).row();
+        Order order = a.orders().order(id);
+        assertEquals(Order.Status.OPEN, order.status());
+        assertTrue(order.filled() > 0 && order.filled() < 500);
+        assertEquals(order.filled(), order.itemsReady());
+        assertEquals(PricingEngine.buyCost(WHEAT, 10, order.filled()), order.traded(), 1e-6);
+        assertEquals(PricingEngine.midAfterBuy(WHEAT, 10, order.filled()), after.mid(), 1e-9);
+        assertEquals(after.mid(), row(a, WHEAT).mid(), 1e-9);
+        long version = row(a, WHEAT).version();
+        assertNull(a.orders().fill(WHEAT, List.of(id), List.of()).row(), "the price is past the limit now");
+        assertEquals(version, row(a, WHEAT).version());
+
+        a.setMid(WHEAT.id(), 5);
+        a.orders().fill(WHEAT, List.of(id), List.of());
+        order = a.orders().order(id);
+        assertEquals(Order.Status.FILLED, order.status());
+        assertEquals(500, order.items());
+        assertEquals(5500 - order.traded(), order.coinsReady(), 1e-6, "what it cost less is theirs");
+        assertEquals(1, count(a, "rb_transactions"), "fills within an hour share a line in the log");
+        assertEquals(id, a.orders().untold().getFirst().id());
+        assertTrue(a.orders().tell(id));
+        assertFalse(b.orders().tell(id));
+    }
+
+    @Test
+    void frozenItemsAndEndedOrdersDoNotFill() throws SQLException {
+        UUID player = UUID.randomUUID();
+        long id = buyOrder(player, null, "m1", 50, 10);
+        a.setFrozen(WHEAT.id(), true);
+        assertNull(b.orders().fill(WHEAT, List.of(id), List.of()).row());
+        a.setFrozen(WHEAT.id(), false);
+        assertNull(b.orders().cancel(id, UUID.randomUUID(), null), "someone else's");
+        assertNull(b.orders().cancel(id, player, UUID.randomUUID()), "another profile's");
+        assertEquals(500, b.orders().cancel(id, player, null).coinsReady(), 1e-9);
+        assertNull(a.orders().fill(WHEAT, List.of(id), List.of()).row());
+    }
+
+    @Test
+    void aCancelledSellOrderHandsBackItsUnsoldItemsInOrder() throws SQLException {
+        UUID player = UUID.randomUUID();
+        long id = sellOrder(player, null, "m1", 9.5, 10, 10, 200);
+        a.orders().fill(WHEAT, List.of(), List.of(id));
+        int sold = a.orders().order(id).filled();
+        assertTrue(sold > 10 && sold < 100, "sold " + sold);
+        assertEquals(0, a.orders().order(id).items(), "still on offer");
+        Order ended = a.orders().cancel(id, player, null);
+        assertEquals(220 - sold, ended.items());
+        List<OrderStore.Lot> rest = a.orders().lots(id, sold, 1000);
+        assertEquals(220 - sold, rest.stream().mapToInt(OrderStore.Lot::amount).sum());
+        assertEquals(2, rest.getLast().stack()[0]);
+
+        assertNotNull(b.orders().collect(id, player, null, move("m2", 30, ended.coinsReady())));
+        assertNull(a.orders().collect(id, player, null, move("m3", 1, 0)), "one hand-over at a time");
+        assertFalse(a.orders().settle("m2", null, true, 0.01), "the items are not certain yet");
+        assertEquals(0, a.orders().move("m2").coins(), 1e-9);
+        assertTrue(a.orders().settle("m2", false, null, 0.01));
+        assertEquals(220 - sold, a.orders().order(id).items(), "they never left the order");
+        assertEquals(0, a.orders().order(id).coinsReady(), 1e-9, "the coins did");
+        assertNotNull(a.orders().collect(id, player, null, move("m4", 220 - sold, 0)));
+        assertTrue(a.orders().settle("m4", true, null, 0.01));
+        assertNull(a.orders().order(id), "an empty order goes");
+        assertEquals(0, count(a, "rb_order_items"));
+    }
+
+    @Test
+    void whatAnOrderTradedDoesNotCountAsATradeOfThePlayerAfterAHandOver() throws SQLException {
+        UUID player = UUID.randomUUID();
+        long id = buyOrder(player, null, "m1", 50, 10);
+        long other = a.orders().place(new OrderStore.NewOrder(player, null, WHEAT.id(), TradeSide.BUY, 1.5, 5, 7.5, 0),
+                List.of(), move("m2", 0, 7.5), 7);
+        assertTrue(other > 0);
+        a.orders().fill(WHEAT, List.of(id), List.of());
+        assertFalse(a.orders().move("m2").tradedSince());
+        assertTrue(a.trade(WHEAT, TradeSide.BUY, 1, row(a, WHEAT).mid(), player, 100).ok());
+        assertTrue(a.orders().move("m2").tradedSince());
+    }
+
+    @Test
+    void ordersFollowFormerMembersAndGoWithADeletedProfile() throws SQLException {
+        UUID coop = UUID.randomUUID();
+        UUID own = UUID.randomUUID();
+        UUID leaver = UUID.randomUUID();
+        UUID owner = UUID.randomUUID();
+        long moved = buyOrder(leaver, coop, "m1", 11, 5);
+        long stays = buyOrder(owner, coop, "m2", 11, 5);
+        a.orders().collect(moved, leaver, coop, move("m9", 0, 0));
+        assertEquals(List.of("m9"), a.orders().transfer(leaver, coop, leaver, own), "nobody can tell any more");
+        assertEquals(own, a.orders().order(moved).profile());
+        assertTrue(a.orders().move("m9").held());
+        assertFalse(a.orders().give(moved, owner, coop), "a hand-over of it is open");
+        assertTrue(a.orders().settle("m9", true, true, 0.01));
+
+        long kept = buyOrder(leaver, coop, "m3", 11, 5);
+        assertEquals(1, a.orders().deleteMember(coop, owner));
+        assertNull(a.orders().order(stays));
+        assertNotNull(a.orders().order(kept));
+        assertEquals(1, a.orders().deleteMember(coop, leaver));
+        assertNull(a.orders().order(kept));
+        assertTrue(a.orders().give(moved, owner, null));
+        assertEquals(owner, a.orders().order(moved).player());
+        assertNull(a.orders().order(moved).profile());
+    }
+
+    @Test
+    void anOrderEndsWhenItsTimeIsUp() throws SQLException {
+        UUID player = UUID.randomUUID();
+        long id = a.orders().place(new OrderStore.NewOrder(player, null, WHEAT.id(), TradeSide.BUY, 5, 4, 20, 1000),
+                List.of(), move("m1", 0, 20), 7);
+        assertFalse(a.orders().expire(id, 2000), "not open yet");
+        a.orders().settle("m1", null, true, 0.01);
+        assertFalse(a.orders().expire(id, 999));
+        assertTrue(a.orders().expire(id, 1000));
+        assertFalse(b.orders().expire(id, 1000));
+        assertEquals(20, a.orders().order(id).coinsReady(), 1e-9);
+    }
+
+    @Test
+    void fillsTradesCancelsAndCollectsFromBothServersAtOnceAddUp() throws Exception {
+        UUID player = UUID.randomUUID();
+        List<Long> buys = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            buys.add(buyOrder(player, null, "b" + i, 40, 60));
+        }
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        try {
+            CountDownLatch go = new CountDownLatch(1);
+            List<Future<?>> all = new ArrayList<>();
+            for (BazaarDatabase server : List.of(a, b)) {
+                all.add(pool.submit(() -> {
+                    go.await();
+                    for (int i = 0; i < 15; i++) {
+                        server.setMid(WHEAT.id(), 10 + i);
+                        server.orders().fill(WHEAT, buys, List.of());
+                    }
+                    return null;
+                }));
+                all.add(pool.submit(() -> {
+                    go.await();
+                    for (int i = 0; i < 30; i++) {
+                        long id = buys.get(i % buys.size());
+                        Order order = server.orders().order(id);
+                        String move = (server == a ? "x" : "y") + i;
+                        if (order != null && order.itemsReady() > 0 && server.orders().collect(id, player, null,
+                                move(move, order.itemsReady(), 0)) != null) {
+                            server.orders().settle(move, true, null, 0.01);
+                            collected.addAndGet(order.itemsReady());
+                        } else if (i > 20) {
+                            server.orders().cancel(id, player, null);
+                        }
+                    }
+                    return null;
+                }));
+            }
+            go.countDown();
+            for (Future<?> one : all) {
+                one.get(60, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        int bought = 0;
+        try (Connection c = a.dataSource().getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT COALESCE(SUM(quantity), 0) FROM rb_transactions")) {
+            rs.next();
+            bought = rs.getInt(1);
+        }
+        int waiting = a.orders().of(player, null).stream().mapToInt(Order::itemsReady).sum();
+        assertEquals(bought, waiting + collected.get());
+        assertTrue(bought > 0);
+    }
+
+    private final java.util.concurrent.atomic.AtomicInteger collected = new java.util.concurrent.atomic.AtomicInteger();
 }

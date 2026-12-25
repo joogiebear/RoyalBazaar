@@ -4,6 +4,8 @@ import com.mystipixel.royalbazaar.RoyalBazaarPlugin;
 import com.mystipixel.royalbazaar.api.BazaarMenu;
 import com.mystipixel.royalbazaar.config.CategoryConfig;
 import com.mystipixel.royalbazaar.data.BazaarDatabase;
+import com.mystipixel.royalbazaar.data.Order;
+import com.mystipixel.royalbazaar.data.OrderMove;
 import com.mystipixel.royalbazaar.gui.EffectDispatcher;
 import com.mystipixel.royalbazaar.gui.GuiManager;
 import com.mystipixel.royalbazaar.market.MarketItem;
@@ -12,6 +14,7 @@ import com.mystipixel.royalbazaar.market.PricingEngine;
 import com.mystipixel.royalbazaar.market.TradeSide;
 import com.mystipixel.royalbazaar.service.BazaarMarketService;
 import com.mystipixel.royalbazaar.service.BazaarService;
+import com.mystipixel.royalbazaar.service.OrderService;
 import com.mystipixel.royalbazaar.service.SellSource;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.command.Command;
@@ -27,7 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
 
-/** {@code /bazaar [<category>|reload|price|sellall|admin]}. */
+/** {@code /bazaar [<category>|reload|price|sellall|history|orders|order|admin]}. */
 public final class BazaarCommand implements CommandExecutor, TabCompleter {
 
     private static final int HISTORY_LINES = 10;
@@ -36,15 +39,17 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
     private final GuiManager gui;
     private final MarketManager market;
     private final BazaarService service;
+    private final OrderService orders;
     private final BazaarMarketService admin;
     private Predicate<Player> mayOpen = player -> true;
 
     public BazaarCommand(RoyalBazaarPlugin plugin, GuiManager gui, MarketManager market, BazaarService service,
-                         BazaarMarketService admin) {
+                         OrderService orders, BazaarMarketService admin) {
         this.plugin = plugin;
         this.gui = gui;
         this.market = market;
         this.service = service;
+        this.orders = orders;
         this.admin = admin;
     }
 
@@ -102,6 +107,15 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
                     plugin.messages().send(sender, "players-only", "Only players can open the bazaar.");
                 }
             }
+            // at any level and also with orders turned off, so nobody is kept from their own items and coins
+            case "orders" -> {
+                if (sender instanceof Player player) {
+                    gui.openOrders(player);
+                } else {
+                    plugin.messages().send(sender, "players-only", "Only players can open the bazaar.");
+                }
+            }
+            case "order" -> order(sender, args);
             case "admin" -> admin(sender, args);
             default -> {
                 if (sender instanceof Player player) {
@@ -157,6 +171,85 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
                 EffectDispatcher.sendSellAllSummary(plugin.messages(), player, what, result));
     }
 
+    // /bazaar order <buy|sell> <item> <amount> <price each>
+    private void order(CommandSender sender, String[] args) {
+        if (!(sender instanceof Player player)) {
+            plugin.messages().send(sender, "players-only", "Only players can open the bazaar.");
+            return;
+        }
+        boolean buy = args.length == 5 && args[1].equalsIgnoreCase("buy");
+        if (args.length != 5 || !buy && !args[1].equalsIgnoreCase("sell")) {
+            plugin.messages().send(sender, "orders.usage", "&cUsage: /bazaar order <buy|sell> <item> <amount> <price for one>");
+            return;
+        }
+        MarketItem item = market.lookup(args[2]);
+        if (item == null) {
+            plugin.messages().send(sender, "unknown-item", "&cUnknown item: {item}", Map.of("item", args[2]));
+            return;
+        }
+        double amount = OrderService.typed(args[3]);
+        double price = OrderService.typed(args[4]);
+        if (amount != Math.rint(amount) || Double.isNaN(price)) {
+            plugin.messages().send(sender, "not-a-number", "&cNot a number.");
+            return;
+        }
+        orders.place(player, buy ? TradeSide.BUY : TradeSide.SELL, item.id(), (long) amount, price);
+    }
+
+    // /bazaar admin orders <player>
+    private void playerOrders(CommandSender sender, String name) {
+        Player online = plugin.getServer().getPlayerExact(name);
+        OfflinePlayer who = online != null ? online : plugin.getServer().getOfflinePlayerIfCached(name);
+        if (who == null) {
+            plugin.messages().send(sender, "history.unknown-player", "&cNo player called {player} has been here.",
+                    Map.of("player", name));
+            return;
+        }
+        orders.inspect(who.getUniqueId()).whenComplete((found, failure) -> {
+            if (failure != null) {
+                plugin.messages().send(sender, "orders.admin.failed", "&cCould not read the orders. The console says why.");
+                return;
+            }
+            if (found.getKey().isEmpty()) {
+                plugin.messages().send(sender, "orders.admin.none", "&7{player} has no orders.", Map.of("player", name));
+            }
+            for (Order order : found.getKey()) {
+                Map<String, String> shown = orders.placeholders(order);
+                plugin.messages().send(sender, "orders.admin.line", "&e#{id} {side}&7: &f{filled}/{amount} {item} &7at &e${price}&7,"
+                                + " to collect: &f{items} &7and &e${coins}&7. {status} &8{profile}",
+                        Map.of("id", String.valueOf(order.id()), "side", shown.get("rbazaar_order_side"),
+                                "filled", String.valueOf(order.filled()), "amount", String.valueOf(order.qty()),
+                                "item", order.itemId(), "price", shown.get("rbazaar_order_price"),
+                                "items", shown.get("rbazaar_order_items_ready"), "coins", shown.get("rbazaar_order_coins_ready"),
+                                "status", shown.get("rbazaar_order_status"),
+                                "profile", order.profile() == null ? "" : order.profile().toString()));
+            }
+            for (OrderMove move : found.getValue()) {
+                plugin.messages().send(sender, "orders.admin.move-line", "&cHand-over {id} of order #{order} is open: &f{items} items"
+                                + " &cand &e${coins} {direction}&c, purse before it &e${purse}&c, on {server}. {state}",
+                        Map.of("id", move.id(), "order", String.valueOf(move.orderId()), "items", String.valueOf(move.items()),
+                                "coins", fmt(move.coins()), "purse", fmt(move.purse()), "server", move.server(),
+                                "state", move.held() ? plugin.messages().get("orders.admin.held", "Staff have to settle it.")
+                                        : plugin.messages().get("orders.admin.waiting", "It settles by itself."),
+                                "direction", move.place() ? plugin.messages().get("orders.admin.into", "into the order")
+                                        : plugin.messages().get("orders.admin.out", "to the player")));
+            }
+        });
+    }
+
+    private void giveOrder(CommandSender sender, String typedId, String name) {
+        Player to = plugin.getServer().getPlayerExact(name);
+        if (to == null) {
+            plugin.messages().send(sender, "orders.admin.not-online", "&c{player} is not online here.", Map.of("player", name));
+            return;
+        }
+        try {
+            orders.giveByStaff(sender, Long.parseLong(typedId), to);
+        } catch (NumberFormatException e) {
+            plugin.messages().send(sender, "not-a-number", "&cNot a number.");
+        }
+    }
+
     // the actions live in BazaarMarketService, shared with the BazaarMarket API
     private void admin(CommandSender sender, String[] args) {
         if (!admin.allowed(sender)) {
@@ -173,9 +266,30 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
             history(sender, args[2], args.length >= 4 ? args[3] : "1");
             return;
         }
+        if (args.length >= 3 && args[1].equalsIgnoreCase("orders")) {
+            playerOrders(sender, args[2]);
+            return;
+        }
+        if (args.length >= 2 && args[1].equalsIgnoreCase("order-settle")) {
+            boolean confirm = args.length == 5 && args[4].equalsIgnoreCase("confirm");
+            if ((args.length == 4 || confirm) && (args[3].equalsIgnoreCase("done") || args[3].equalsIgnoreCase("undo"))) {
+                orders.settleByStaff(sender, args[2], args[3].equalsIgnoreCase("done"), confirm);
+            } else {
+                plugin.messages().send(sender, "orders.admin.settle-usage", "&cUsage: /bazaar admin order-settle <hand-over> <done|undo>");
+            }
+            return;
+        }
+        if (args.length >= 2 && args[1].equalsIgnoreCase("order-give")) {
+            if (args.length == 4) {
+                giveOrder(sender, args[2], args[3]);
+            } else {
+                plugin.messages().send(sender, "orders.admin.give-usage", "&cUsage: /bazaar admin order-give <order> <player>");
+            }
+            return;
+        }
         if (args.length < 3) {
             plugin.messages().send(sender, "admin-usage",
-                    "&cUsage: /bazaar admin <set|freeze|unfreeze|reset|flow|history> <item|player> [mid|page]");
+                    "&cUsage: /bazaar admin <set|freeze|unfreeze|reset|flow|history|orders|order-settle|order-give> <item|player> [mid|page]");
             return;
         }
         String item = args[2];
@@ -199,7 +313,7 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
             case "freeze" -> admin.setFrozen(sender, item, true);
             case "unfreeze" -> admin.setFrozen(sender, item, false);
             default -> plugin.messages().send(sender, "admin-usage",
-                    "&cUsage: /bazaar admin <set|freeze|unfreeze|reset|flow|history> <item|player> [mid|page]");
+                    "&cUsage: /bazaar admin <set|freeze|unfreeze|reset|flow|history|orders|order-settle|order-give> <item|player> [mid|page]");
         }
     }
 
@@ -285,6 +399,12 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
             if ("history".startsWith(args[0].toLowerCase())) {
                 out.add("history");
             }
+            if ("orders".startsWith(args[0].toLowerCase())) {
+                out.add("orders");
+            }
+            if (orders.enabled() && "order".startsWith(args[0].toLowerCase())) {
+                out.add("order");
+            }
             if ("sellall".startsWith(args[0].toLowerCase())) {
                 out.add("sellall");
             }
@@ -302,6 +422,20 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
                     out.add(cat.id());
                 }
             }
+        } else if (args[0].equalsIgnoreCase("order")) {
+            if (args.length == 2) {
+                for (String side : List.of("buy", "sell")) {
+                    if (side.startsWith(args[1].toLowerCase())) {
+                        out.add(side);
+                    }
+                }
+            } else if (args.length == 3) {
+                for (MarketItem item : market.all()) {
+                    if (item.id().startsWith(args[2])) {
+                        out.add(item.id());
+                    }
+                }
+            }
         } else if (args.length == 2 && args[0].equalsIgnoreCase("price")) {
             for (MarketItem item : market.all()) {
                 if (item.id().startsWith(args[1])) {
@@ -310,14 +444,18 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
             }
         } else if (args[0].equalsIgnoreCase("admin") && sender.hasPermission("royalbazaar.admin")) {
             if (args.length == 2) {
-                for (String verb : List.of("set", "freeze", "unfreeze", "reset", "flow", "history")) {
+                for (String verb : List.of("set", "freeze", "unfreeze", "reset", "flow", "history", "orders", "order-settle",
+                        "order-give")) {
                     if (verb.startsWith(args[1].toLowerCase())) {
                         out.add(verb);
                     }
                 }
-            } else if (args.length == 3 && args[1].equalsIgnoreCase("history")) {
+            } else if (args.length == 3 && (args[1].equalsIgnoreCase("history") || args[1].equalsIgnoreCase("orders"))
+                    || args.length == 4 && args[1].equalsIgnoreCase("order-give")) {
                 return null;    // player names
-            } else if (args.length == 3) {
+            } else if (args.length == 4 && args[1].equalsIgnoreCase("order-settle")) {
+                out.addAll(List.of("done", "undo"));
+            } else if (args.length == 3 && !args[1].toLowerCase().startsWith("order-")) {
                 for (MarketItem item : market.all()) {
                     if (item.id().startsWith(args[2])) {
                         out.add(item.id());

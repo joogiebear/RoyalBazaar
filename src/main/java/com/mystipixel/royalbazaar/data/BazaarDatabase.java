@@ -43,7 +43,7 @@ import java.util.logging.Logger;
  */
 public final class BazaarDatabase {
 
-    static final int SCHEMA_VERSION = 4;
+    static final int SCHEMA_VERSION = 5;
     static final String OLD_PROPERTIES = "useSSL=false";
     static final String DEFAULT_PROPERTIES = "useSSL=false&allowPublicKeyRetrieval=true";
     private static final long HOUR_MS = 60L * 60L * 1000L;
@@ -75,6 +75,7 @@ public final class BazaarDatabase {
     private Database database;
     private DataSource pool;
     private TxRunner db;
+    private OrderStore orders;
 
     public BazaarDatabase(File dataFolder, ConfigurationSection storageConfig, Logger logger) {
         this.dataFolder = dataFolder;
@@ -97,6 +98,7 @@ public final class BazaarDatabase {
                 .sqlitePoolSize(SQLITE_CONNECTIONS).build(), dataFolder, logger);
         this.pool = database.dataSource();
         this.db = database.tx();
+        this.orders = new OrderStore(db);
         try {
             migrate();
             if (!isMysql()) {
@@ -133,6 +135,11 @@ public final class BazaarDatabase {
         try (ResultSet rs = st.executeQuery("PRAGMA " + name)) {
             return rs.next() ? rs.getLong(1) : 0;
         }
+    }
+
+    /** Buy and sell orders. */
+    public OrderStore orders() {
+        return orders;
     }
 
     /** On MySQL several servers can share the database. */
@@ -203,6 +210,9 @@ public final class BazaarDatabase {
             if (from < 4) {
                 addColumn(c, dialect, "rb_returns", "profile", "CHAR(36)");
             }
+            if (from < 5) {
+                OrderStore.createTables(c, dialect);
+            }
         });
         if (before < SCHEMA_VERSION) {
             logger.info("Database schema migrated from version " + before + " to " + SCHEMA_VERSION + ".");
@@ -253,7 +263,7 @@ public final class BazaarDatabase {
 
     // MySQL has no CREATE INDEX IF NOT EXISTS, so look first. Only in the current database: with
     // databaseTerm=SCHEMA the JDBC metadata lookup spans every database on the server
-    private static void createIndexIfMissing(Connection c, Dialect dialect, String name, String table, String columns)
+    static void createIndexIfMissing(Connection c, Dialect dialect, String name, String table, String columns)
             throws SQLException {
         String sql = dialect == Dialect.MYSQL
                 ? "SELECT 1 FROM information_schema.statistics WHERE table_schema = DATABASE()"
@@ -327,7 +337,7 @@ public final class BazaarDatabase {
                 rs.getInt("frozen") != 0, rs.getLong("version"), rs.getLong("updated_at"));
     }
 
-    private static StateRow lockedRow(Tx tx, String id) throws SQLException {
+    static StateRow lockedRow(Tx tx, String id) throws SQLException {
         if (!tx.lock("rb_state", "item_id", id)) {
             return null;
         }
@@ -339,7 +349,7 @@ public final class BazaarDatabase {
         }
     }
 
-    private static StateRow writeMid(Tx tx, StateRow row, double mid, long now) throws SQLException {
+    static StateRow writeMid(Tx tx, StateRow row, double mid, long now) throws SQLException {
         try (PreparedStatement ps = tx.connection().prepareStatement(
                 "UPDATE rb_state SET mid_price = ?, updated_at = ?, version = version + 1 WHERE item_id = ?")) {
             ps.setDouble(1, mid);
@@ -408,7 +418,7 @@ public final class BazaarDatabase {
         });
     }
 
-    private static long log(Tx tx, UUID player, String itemId, TradeSide side, long qty, double unitMid,
+    static long log(Tx tx, UUID player, String itemId, TradeSide side, long qty, double unitMid,
                             double total, long ts) throws SQLException {
         String sql = "INSERT INTO rb_transactions (ts, player, item_id, side, quantity, unit_mid, total)"
                 + " VALUES (?,?,?,?,?,?,?)";

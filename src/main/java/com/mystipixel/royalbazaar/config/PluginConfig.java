@@ -167,6 +167,32 @@ public final class PluginConfig {
         return config.yaml().getInt("trading.min-level", 0);
     }
 
+    /** Whether players can place buy and sell orders. Off in a config from before orders. */
+    public boolean ordersEnabled() {
+        return config.yaml().getBoolean("orders.enabled", false);
+    }
+
+    /** How many orders a player (with RoyalSkyblock: a profile) can have at once. */
+    public int maxOpenOrders() {
+        return Math.max(1, config.yaml().getInt("orders.max-open", 7));
+    }
+
+    /** The most items one order can be for. */
+    public int maxOrderAmount() {
+        return Math.clamp(config.yaml().getLong("orders.max-amount", 71_680L), 1, 1_000_000);
+    }
+
+    /** How long an order stays open, or null when it never ends by itself. */
+    public Duration orderLifetime() {
+        double days = config.yaml().getDouble("orders.expire-days", 7);
+        return days > 0 ? Duration.ofMinutes(Math.max(1, Math.round(Math.min(days, 36_500) * 24 * 60))) : null;
+    }
+
+    /** How often open orders are compared with the prices. */
+    public Duration orderCheckInterval() {
+        return Duration.ofSeconds(Math.clamp(config.yaml().getLong("orders.check-seconds", 10L), 1, 3600));
+    }
+
     /** {@code trading.sell-tax-percent} as a fraction, at most {@link #MAX_SELL_TAX}. */
     public double sellTax() {
         return sellTax(config.yaml().getDouble("trading.sell-tax-percent", 0));
