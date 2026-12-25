@@ -1,5 +1,6 @@
 package com.mystipixel.royalbazaar.config;
 
+import com.mystipixel.royalcommon.config.MissingKeys;
 import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcommon.config.ConfigFile;
 import org.bukkit.Bukkit;
@@ -41,6 +42,7 @@ public final class PluginConfig {
         this.config = ConfigFile.of(plugin, "config.yml").build();
         this.files = new YamlFiles(plugin.getDataFolder(), plugin::getResource, plugin.getLogger());
         config.load();
+        MissingKeys.in(config).applyAndLog();
         writeDefaultCategories();
     }
 
