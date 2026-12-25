@@ -71,6 +71,9 @@ trading:
   # the economy. Prices in the menus already have it taken off. With RoyalMayors, a perk on bazaar_tax can
   # lower it for a player. 0 = no tax, at most 90. "/bazaar admin flow" shows how much the bazaar pays out.
   sell-tax-percent: 0
+  # With RoyalLevels: the level a player needs to open the bazaar and to trade. 0 = everyone. Players with
+  # royalbazaar.admin always may, and items the bazaar still owes a player are returned at any level.
+  min-level: 0
   # Item data namespaces that do not make a stack special. A vanilla listing only buys the plain
   # item, and any plugin data normally disqualifies a stack. List the namespaces of plugins that only
   # annotate items (an anti-dupe ownership mark, for example "antidupepro"), so tagged stacks still sell.

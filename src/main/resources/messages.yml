@@ -4,6 +4,9 @@ prefix: ""
 
 players-only: "Only players can open the bazaar."
 no-permission: "&cNo permission."
+# trading.min-level, with RoyalLevels
+level-too-low: "&cYou need level {level} to use the bazaar. You are level {current}."
+level-loading: "&eYour level is still loading. Try again in a moment."
 reloaded: "&aRoyalBazaar reloaded."
 # instead of reloaded, once for each file with a mistake in it. {problem} names the file and line
 reload-failed: "&cNot reloaded: {problem}. The version from before stays in use."

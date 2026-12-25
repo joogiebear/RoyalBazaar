@@ -16,6 +16,7 @@ import com.mystipixel.royalbazaar.gui.menu.MenuManager;
 import com.mystipixel.royalbazaar.gui.menu.MenuTemplate;
 import com.mystipixel.royalbazaar.hooks.BazaarPlaceholderExpansion;
 import com.mystipixel.royalbazaar.hooks.EconGuardHook;
+import com.mystipixel.royalbazaar.hooks.LevelsHook;
 import com.mystipixel.royalbazaar.hooks.LibreforgeTriggers;
 import com.mystipixel.royalbazaar.hooks.EcoHook;
 import com.mystipixel.royalbazaar.hooks.EcoShopHook;
@@ -31,6 +32,7 @@ import com.mystipixel.royalbazaar.market.Sparkline;
 import com.mystipixel.royalbazaar.market.TradeSide;
 import com.mystipixel.royalbazaar.service.BazaarMarketService;
 import com.mystipixel.royalbazaar.service.BazaarService;
+import com.mystipixel.royalbazaar.service.LevelGate;
 import com.mystipixel.royalbazaar.service.ReturnsListener;
 import com.mystipixel.royalbazaar.service.MarketEngine;
 import com.mystipixel.royalbazaar.service.PriceRefresher;
@@ -183,7 +185,12 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         MayorsModifiers mayors = new MayorsModifiers(getLogger());
         this.service = new BazaarService(market, database, db, prices, vault, eco, guard, config, messages, getLogger(),
                 player -> mayors.multiplier(player, MAYORS_SPREAD_KEY));
+        LevelsHook levels = new LevelsHook(getLogger());
+        LevelGate levelGate = new LevelGate(config::minLevel, levels::level, messages);
         service.gate((player, side, itemId) -> {
+            if (!levelGate.allows(player)) {
+                return false;
+            }
             BazaarPreTradeEvent event = new BazaarPreTradeEvent(player, side == TradeSide.BUY, itemId);
             getServer().getPluginManager().callEvent(event);
             return !event.isCancelled();
@@ -220,6 +227,7 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
 
         BazaarMarketService admin = new BazaarMarketService(messages, market, service, gui, eco, this::reloadEverything);
         BazaarCommand command = new BazaarCommand(this, gui, market, service, admin);
+        command.mayOpen(levelGate::allows);
         if (getCommand("bazaar") != null) {
             getCommand("bazaar").setExecutor(command);
             getCommand("bazaar").setTabCompleter(command);

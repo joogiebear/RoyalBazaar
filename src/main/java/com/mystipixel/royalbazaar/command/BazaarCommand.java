@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /** {@code /bazaar [<category>|reload|price|sellall|admin]}. */
 public final class BazaarCommand implements CommandExecutor, TabCompleter {
@@ -36,6 +37,7 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
     private final MarketManager market;
     private final BazaarService service;
     private final BazaarMarketService admin;
+    private Predicate<Player> mayOpen = player -> true;
 
     public BazaarCommand(RoyalBazaarPlugin plugin, GuiManager gui, MarketManager market, BazaarService service,
                          BazaarMarketService admin) {
@@ -44,6 +46,11 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
         this.market = market;
         this.service = service;
         this.admin = admin;
+    }
+
+    /** Asked before the bazaar opens; whoever refuses tells the player why. */
+    public void mayOpen(Predicate<Player> mayOpen) {
+        this.mayOpen = mayOpen;
     }
 
     @Override
@@ -234,6 +241,9 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
 
     // the menu another plugin registered first, else the Bazaar's own
     private void openShop(Player player, CategoryConfig category) {
+        if (!mayOpen.test(player)) {
+            return;
+        }
         BazaarMenu menu = menu();
         if (menu != null && menu.open(player, category == null ? null : category.id())) {
             return;
