@@ -299,8 +299,7 @@ taken off. With RoyalMayors, a perk on `bazaar_tax` can lower the tax for a play
 
 With RoyalLevels installed, `trading.min-level` in `config.yml` keeps players below that level out: they can't open
 the bazaar or trade in any other way, and are told which level they need. It is 0 (off) by default. Players with
-`royalbazaar.admin` are never kept out. `/bazaar price`, `/bazaar history` and items the bazaar owes a player work at
-any level. Without RoyalLevels the setting is ignored. An existing `config.yml` doesn't get the line by itself; add it
+`royalbazaar.admin` are never kept out. `/bazaar price` and items the bazaar owes a player work at any level. Without RoyalLevels the setting is ignored. An existing `config.yml` doesn't get the line by itself; add it
 under `trading:`.
 
 ### Fixing an item to a slot

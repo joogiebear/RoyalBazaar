@@ -94,7 +94,10 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
             case "sellall" -> sellAll(sender, args);
             case "history" -> {
                 if (sender instanceof Player player) {
-                    gui.openHistory(player);
+                    // its buttons lead into the rest of the bazaar
+                    if (mayOpen.test(player)) {
+                        gui.openHistory(player);
+                    }
                 } else {
                     plugin.messages().send(sender, "players-only", "Only players can open the bazaar.");
                 }
@@ -120,6 +123,9 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
     private void sellAll(CommandSender sender, String[] args) {
         if (!(sender instanceof Player player)) {
             plugin.messages().send(sender, "sell-all.players-only", "Only players can sell to the bazaar.");
+            return;
+        }
+        if (!mayOpen.test(player)) {
             return;
         }
         Collection<MarketItem> scope;

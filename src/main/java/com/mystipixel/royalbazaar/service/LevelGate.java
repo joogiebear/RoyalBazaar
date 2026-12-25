@@ -32,7 +32,7 @@ public final class LevelGate {
             return true;
         }
         if (level == LevelsHook.LOADING) {
-            messages.send(player, "level-loading", "&eYour level is still loading. Try again in a moment.");
+            messages.send(player, "level-loading", "&eYour level has not loaded yet. Try again in a moment, and tell staff if this stays.");
         } else {
             messages.send(player, "level-too-low", "&cYou need level {level} to use the bazaar. You are level {current}.",
                     Map.of("level", String.valueOf(needed), "current", String.valueOf(level)));
