@@ -416,6 +416,8 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         String configProblem = config.reload();
         if (configProblem != null) {
             problems.add(configProblem);
+        } else {
+            new com.mystipixel.royalbazaar.config.ConfigValidator(this, config).validateSettings();
         }
         messages.reload();
         eco.setIgnoredDataNamespaces(config.ignoredDataNamespaces());
