@@ -99,7 +99,7 @@ formula edge case can send a price to 0 or ∞.
 |---|---|
 | **Server** | Paper 26.2 or newer (Java 25) |
 | **Required** | Vault **and an economy provider** (EssentialsX, CMI, an EcoBits currency with `vault: true`, …) |
-| **Optional** | eco (for `ecoitems:` items), EcoShop (for price anchoring), EconGuard, PlaceholderAPI, RoyalMayors |
+| **Optional** | eco (for `ecoitems:` items), EcoShop (for price anchoring), EconGuard, PlaceholderAPI, RoyalMayors, RoyalLevels |
 
 Runs without the eco suite — you just lose custom items and EcoShop anchoring.
 
@@ -294,6 +294,13 @@ The bazaar buys without limit, down to each item's floor, so it can create a lot
 `/bz admin flow` shows how much and through which items. `trading.sell-tax-percent` (0 by default) takes
 a cut of every sale on top of the spread; the prices in the menus, placeholders and API already have it
 taken off. With RoyalMayors, a perk on `bazaar_tax` can lower the tax for a player, down to none.
+
+### A minimum level (RoyalLevels)
+
+With RoyalLevels installed, `trading.min-level` in `config.yml` keeps players below that level out: they can't open
+the bazaar or trade in any other way, and are told which level they need. It is 0 (off) by default. Players with
+`royalbazaar.admin` are never kept out. `/bazaar price` and items the bazaar owes a player work at any level. Without RoyalLevels the setting is ignored. An existing `config.yml` doesn't get the line by itself; add it
+under `trading:`.
 
 ### Fixing an item to a slot
 
@@ -535,6 +542,7 @@ engine:
   prices, runs a player's buys, sells and sell-alls through the menus' own path, and runs the admin
   actions with the command's checks and messages; a registered `api.BazaarMenu` draws `/bazaar` and
   `/bazaar admin` in place of the Bazaar's menus. All through Bukkit's `ServicesManager`.
+- **RoyalLevels** — an optional minimum level (see "A minimum level").
 - **RoyalMayors** — mayor perks can lower a player's spread (see "Mayor spread discounts").
 - **RoyalSkyblock** — every trade fires a cancellable `api.BazaarPreTradeEvent` (feature `bazaar.buy` or
   `bazaar.sell`), whatever started it: the menus, a `command-aliases` label, `BazaarApi` or `BazaarMarket`.

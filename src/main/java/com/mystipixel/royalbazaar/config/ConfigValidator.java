@@ -1,5 +1,6 @@
 package com.mystipixel.royalbazaar.config;
 
+import com.mystipixel.royalbazaar.hooks.LevelsHook;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.Set;
@@ -42,6 +43,10 @@ public final class ConfigValidator {
         } else if (minSpread > 1) {
             warn("trading.min-spread-multiplier is " + minSpread + "; mayor perks only lower the spread, so"
                     + " the most is 1. Using 1.");
+        }
+
+        if (config.minLevel() > 0 && !LevelsHook.installed()) {
+            warn("trading.min-level is " + config.minLevel() + ", but RoyalLevels is not installed. It is ignored.");
         }
 
         double tax = config.yaml().getDouble("trading.sell-tax-percent", 0);

@@ -162,6 +162,11 @@ public final class PluginConfig {
         return config.yaml().getLong("trading.max-order", 2304L);
     }
 
+    /** The RoyalLevels level a player needs to use the Bazaar. 0 or less means none. */
+    public int minLevel() {
+        return config.yaml().getInt("trading.min-level", 0);
+    }
+
     /** {@code trading.sell-tax-percent} as a fraction, at most {@link #MAX_SELL_TAX}. */
     public double sellTax() {
         return sellTax(config.yaml().getDouble("trading.sell-tax-percent", 0));

@@ -126,4 +126,19 @@ class BazaarCommandTest {
         verify(service).sellAll(eq(player), argThat((Collection<MarketItem> scope) -> scope == all), any());
         verify(service, never()).sell(any(), anyString(), anyLong());
     }
+
+    @Test
+    void whoMayNotOpenTheBazaarGetsNoMenuOfIt() {
+        Player player = mock(Player.class);
+        when(player.hasPermission("royalbazaar.use")).thenReturn(true);
+        BazaarCommand command = command();
+        command.mayOpen(p -> false);
+        for (String[] args : new String[][]{{}, {"history"}, {"sellall"}, {"farming"}}) {
+            command.onCommand(player, null, "bazaar", args);
+        }
+        verifyNoInteractions(gui, service);
+        command.mayOpen(p -> true);
+        command.onCommand(player, null, "bazaar", new String[]{"history"});
+        verify(gui).openHistory(player);
+    }
 }
