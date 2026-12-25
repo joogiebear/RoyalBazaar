@@ -98,7 +98,8 @@ storage:
     database: royalbazaar
     username: root
     password: ""
-    properties: "useSSL=false"
+    # allowPublicKeyRetrieval lets MySQL 8 log in without SSL. With MySQL on another machine, use SSL if you can.
+    properties: "useSSL=false&allowPublicKeyRetrieval=true"
     pool-size: 10
     # Seconds a trade waits for another server that is changing the same item's price.
     lock-wait-seconds: 10

@@ -44,6 +44,8 @@ import java.util.logging.Logger;
 public final class BazaarDatabase {
 
     static final int SCHEMA_VERSION = 4;
+    static final String OLD_PROPERTIES = "useSSL=false";
+    static final String DEFAULT_PROPERTIES = "useSSL=false&allowPublicKeyRetrieval=true";
     private static final long HOUR_MS = 60L * 60L * 1000L;
     private static final long THIN_CHUNK_MS = 6 * HOUR_MS;
     private static final int THIN_INSERT_ROWS = 200;
@@ -80,9 +82,19 @@ public final class BazaarDatabase {
         this.logger = logger;
     }
 
+    // MySQL 8 refuses the login without allowPublicKeyRetrieval when SSL is off. A config that still has the
+    // old shipped value gets it too (in memory only; the file is not rewritten).
+    static void allowMysql8Login(ConfigurationSection storage) {
+        if (OLD_PROPERTIES.equals(storage.getString("mysql.properties"))) {
+            storage.set("mysql.properties", DEFAULT_PROPERTIES);
+        }
+    }
+
     public void init() throws SQLException {
+        allowMysql8Login(config);
         this.database = Database.open(DatabaseSettings.from(config).poolName("RoyalBazaar").sqliteFile("bazaar.db")
-                .mysqlDatabase("royalbazaar").sqlitePoolSize(SQLITE_CONNECTIONS).build(), dataFolder, logger);
+                .mysqlDatabase("royalbazaar").mysqlProperties(DEFAULT_PROPERTIES)
+                .sqlitePoolSize(SQLITE_CONNECTIONS).build(), dataFolder, logger);
         this.pool = database.dataSource();
         this.db = database.tx();
         try {
