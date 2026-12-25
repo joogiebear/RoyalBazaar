@@ -27,7 +27,7 @@ class LibreforgeTriggersTest {
         try (MockedStatic<LibreforgeSpigotPluginKt> libreforge = mockStatic(LibreforgeSpigotPluginKt.class)) {
             libreforge.when(LibreforgeSpigotPluginKt::getPlugin)
                     .thenReturn(mock(LibreforgeSpigotPlugin.class, RETURNS_DEEP_STUBS));
-            data = LibreforgeTriggers.data(player, "minecraft:wheat", null, 64, 190.5);
+            data = LibreforgeTriggers.Registered.data(player, "minecraft:wheat", null, 64, 190.5);
         }
         assertNotNull(data.getDispatcher());
         assertSame(player, data.getPlayer());

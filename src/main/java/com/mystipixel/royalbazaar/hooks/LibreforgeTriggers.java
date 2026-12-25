@@ -70,7 +70,8 @@ public final class LibreforgeTriggers implements Listener {
         }
     }
 
-    private static final class Registered {
+    // Bukkit reads the signature of every method of a listener, so libreforge types may only appear in here
+    static final class Registered {
 
         private final TradeTrigger buy = new TradeTrigger("bazaar_buy", "Fires when a player buys from the Bazaar.");
         private final TradeTrigger sell = new TradeTrigger("bazaar_sell", "Fires when a player sells to the Bazaar.");
@@ -84,11 +85,11 @@ public final class LibreforgeTriggers implements Listener {
             TriggerData data = data(player, itemId, item, amount, total);
             (side == TradeSide.BUY ? buy : sell).dispatch(data.getDispatcher(), data, null, false);
         }
-    }
 
-    static TriggerData data(Player player, String itemId, ItemStack item, long amount, double total) {
-        return new TriggerData(DispatcherKt.toDispatcher(player), player, null, null, null, player.getLocation(), null,
-                null, item, itemId, amount, total);
+        static TriggerData data(Player player, String itemId, ItemStack item, long amount, double total) {
+            return new TriggerData(DispatcherKt.toDispatcher(player), player, null, null, null, player.getLocation(),
+                    null, null, item, itemId, amount, total);
+        }
     }
 
     private static final class TradeTrigger extends Trigger {
