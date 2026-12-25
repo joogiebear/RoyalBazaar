@@ -18,6 +18,7 @@ softdepend:
   - EcoBits
   - RoyalEconomy
   - RoyalMayors
+  - RoyalLevels
   - RoyalSkyblock
 # JDBC + connection pool are downloaded at runtime by Paper's library loader.
 # Keep these versions identical to the matching dependencies in pom.xml.
@@ -28,7 +29,7 @@ libraries:
 commands:
   bazaar:
     description: Open the Bazaar.
-    usage: /bazaar [sellall [category]|history|price <item>|reload|admin [<set|freeze|unfreeze|reset|flow|history> <item|player> [mid|page]]]
+    usage: /bazaar [sellall [category]|history|orders|order <buy|sell> <item> <amount> <price>|price <item>|reload|admin [<set|freeze|unfreeze|reset|flow|history|orders|order-settle|order-give> <item|player> [mid|page]]]
     aliases: [bz, rbazaar]
 permissions:
   royalbazaar.use:

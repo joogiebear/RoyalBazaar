@@ -22,18 +22,26 @@ public record MenuEffect(String id, Map<String, Object> args) {
     /** The trade direction this effect leads to, or null for effects that don't buy or sell one item. */
     public TradeSide tradeSide() {
         return switch (id.toLowerCase(Locale.ROOT)) {
-            case "rbazaar_buy", "rbazaar_open_buy", "rbazaar_buy_prompt", "rbazaar_buy_amount_prompt" -> TradeSide.BUY;
-            case "rbazaar_sell", "rbazaar_sell_prompt" -> TradeSide.SELL;
+            case "rbazaar_buy", "rbazaar_open_buy", "rbazaar_buy_prompt", "rbazaar_buy_amount_prompt",
+                 "rbazaar_order_buy_prompt" -> TradeSide.BUY;
+            case "rbazaar_sell", "rbazaar_sell_prompt", "rbazaar_order_sell_prompt" -> TradeSide.SELL;
             default -> null;
         };
     }
 
-    // open_buy and the buy-amount prompt fall back to the open product; the others need an item arg
+    // open_buy, the buy-amount prompt and the order prompts fall back to the open product; the others need an item arg
     public String tradeItem(String openItem) {
         return switch (id.toLowerCase(Locale.ROOT)) {
-            case "rbazaar_open_buy", "rbazaar_buy_amount_prompt" -> argString("item", openItem);
+            case "rbazaar_open_buy", "rbazaar_buy_amount_prompt", "rbazaar_order_buy_prompt",
+                 "rbazaar_order_sell_prompt" -> argString("item", openItem);
             default -> argString("item", null);
         };
+    }
+
+    /** Whether this is about buy and sell orders, which can be turned off. */
+    public boolean forOrders() {
+        String lower = id.toLowerCase(Locale.ROOT);
+        return lower.startsWith("rbazaar_order_") || lower.equals("rbazaar_open_orders");
     }
 
     public String argString(String key, String def) {

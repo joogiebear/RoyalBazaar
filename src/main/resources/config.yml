@@ -7,6 +7,11 @@ default-category: ""
 # skipped) or replaced; both log a warning. Restart to apply.
 command-aliases: []
 
+# How money is written in the menus and messages, e.g. "%amount% coins", "€%amount%" or "&6%amount%⛃". It takes the
+# place of the $ in front of a price in gui/*.yml and messages.yml, also in files from before this setting.
+# Lines where you wrote something else instead of the $ keep your own text. /bazaar reload applies it.
+currency: "$%amount%"
+
 # Items are configured in categories/*.yml, menus in gui/*.yml (EcoMenus-style layouts).
 
 gui:
@@ -23,6 +28,10 @@ engine:
   # How long price history and the trade log are kept, in days. Older rows are deleted after each
   # new snapshot. 0 = keep everything (the tables grow without bound).
   history-retention-days: 30
+  # After this many days the price history is thinned to one point an hour (the hour's lowest and highest price
+  # also stay for a week, for the week range in the menus). This makes the database much smaller; what is
+  # thinned out does not come back. 0 = keep every snapshot.
+  history-full-days: 2
   # Smoothing for the trend arrow (0..1). Lower = smoother, slower to flip.
   trend-ema-alpha: 0.2
 
@@ -42,6 +51,9 @@ trading:
     confirm: false
     # Never sell what is in the hotbar.
     skip-hotbar: false
+    # With RoyalSacks: also sell what is in the player's sacks. A menu button can choose for itself with
+    # "sacks: true", "false" or "only" under the args of rbazaar_sell_all.
+    include-sacks: false
   # Keep every item EcoShop also trades inside EcoShop's buy/sell range (spread included), even
   # without npc_floor / npc_ceiling. Outside it, players can buy from one and sell to the other at a
   # profit. Turn off only if the two shops deliberately disagree.
@@ -59,10 +71,30 @@ trading:
   # the economy. Prices in the menus already have it taken off. With RoyalMayors, a perk on bazaar_tax can
   # lower it for a player. 0 = no tax, at most 90. "/bazaar admin flow" shows how much the bazaar pays out.
   sell-tax-percent: 0
+  # With RoyalLevels: the level a player needs to open the bazaar and to trade. 0 = everyone. Players with
+  # royalbazaar.admin always may, and items the bazaar still owes a player are returned at any level.
+  min-level: 0
   # Item data namespaces that do not make a stack special. A vanilla listing only buys the plain
   # item, and any plugin data normally disqualifies a stack. List the namespaces of plugins that only
   # annotate items (an anti-dupe ownership mark, for example "antidupepro"), so tagged stacks still sell.
   ignored-data-namespaces: []
+
+# Buy and sell orders: a player names a price ("buy 10,000 wheat at 3 or less") and the order fills by itself once
+# the bazaar reaches it, also while they are offline. They collect the items or coins later with /bazaar orders.
+# The coins or items of an order leave the player when it is placed.
+orders:
+  # Turning this off again stops orders from filling; players can still cancel and collect what they have.
+  enabled: false
+  # Orders one player can have at a time, finished ones with something left to collect included. With
+  # RoyalSkyblock this counts per profile.
+  max-open: 7
+  # The most items in one order, at most 1000000 (71680 = 1120 stacks).
+  max-amount: 71680
+  # Days until an order ends by itself. What is left in it then waits to be collected. 0 = never.
+  expire-days: 7
+  # How often (seconds) prices are compared with the open orders. With several servers on one database, one of
+  # them does this for all.
+  check-seconds: 10
 
 storage:
   # SQLITE (default, one server) or MYSQL. Several servers can share one MySQL database: every trade
@@ -83,7 +115,8 @@ storage:
     database: royalbazaar
     username: root
     password: ""
-    properties: "useSSL=false"
+    # allowPublicKeyRetrieval lets MySQL 8 log in without SSL. With MySQL on another machine, use SSL if you can.
+    properties: "useSSL=false&allowPublicKeyRetrieval=true"
     pool-size: 10
     # Seconds a trade waits for another server that is changing the same item's price.
     lock-wait-seconds: 10

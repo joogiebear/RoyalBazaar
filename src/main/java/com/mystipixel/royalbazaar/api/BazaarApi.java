@@ -22,7 +22,8 @@ public final class BazaarApi {
     /**
      * How a buy ended. {@code cost} is what was charged and {@code message} is null on success; on a
      * refusal nothing was charged and {@code message} is the reason, worded for the player. It is empty when
-     * another plugin cancelled the {@link BazaarPreTradeEvent}: that plugin has told the player.
+     * another plugin cancelled the {@link BazaarPreTradeEvent}, or the player is below {@code trading.min-level}:
+     * the player has been told.
      */
     public record Purchase(boolean ok, long amount, double cost, String message) {
     }

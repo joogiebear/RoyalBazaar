@@ -2,6 +2,7 @@ package com.mystipixel.royalbazaar.gui;
 
 import com.mystipixel.royalbazaar.config.CategoryConfig;
 import com.mystipixel.royalbazaar.data.BazaarDatabase;
+import com.mystipixel.royalbazaar.data.Order;
 import com.mystipixel.royalbazaar.gui.menu.ItemSpec;
 import com.mystipixel.royalbazaar.gui.menu.MenuEffect;
 import com.mystipixel.royalbazaar.gui.menu.MenuManager;
@@ -13,6 +14,8 @@ import com.mystipixel.royalbazaar.market.MarketManager;
 import com.mystipixel.royalbazaar.market.TradeSide;
 import com.mystipixel.royalbazaar.message.MessageManager;
 import com.mystipixel.royalbazaar.service.BazaarService;
+import com.mystipixel.royalbazaar.service.OrderService;
+import com.mystipixel.royalbazaar.service.SellSource;
 import com.mystipixel.royalbazaar.util.ItemNames;
 import com.mystipixel.royalbazaar.util.Text;
 import org.bukkit.Bukkit;
@@ -32,6 +35,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 /**
  * Opens and renders the bazaar menus and tracks each viewer's {@link OpenView}. Rendering paints the
@@ -45,6 +49,7 @@ public final class GuiManager {
     private final MenuManager menus;
     private final MarketManager market;
     private final BazaarService service;
+    private final OrderService orders;
     private final EcoHook eco;
     private final ItemNames itemNames;
     private final MessageManager messages;
@@ -62,13 +67,15 @@ public final class GuiManager {
     private final Map<String, ItemSpec> railIcons = new HashMap<>();
     private final Map<String, String> normalizedNames = new HashMap<>();
 
-    public GuiManager(MenuManager menus, MarketManager market, BazaarService service, EcoHook eco,
+    public GuiManager(MenuManager menus, MarketManager market, BazaarService service,
+                      OrderService orders, EcoHook eco,
                       ItemNames itemNames, MessageManager messages) {
         this.menus = menus;
         this.itemNames = itemNames;
         this.messages = messages;
         this.market = market;
         this.service = service;
+        this.orders = orders;
         this.eco = eco;
     }
 
@@ -261,19 +268,27 @@ public final class GuiManager {
      * The screen that lists what a sell-all would sell, for {@code ids} (all of them, or a category's or
      * group's). Back leads to the group or category given. False when there is nothing to sell.
      */
-    public boolean openSellAll(Player player, String scopeName, List<String> ids, String categoryId, String groupId,
-                               int page) {
+    public boolean openSellAll(Player player, String scopeName, List<String> ids, SellSource source, String categoryId,
+                               String groupId, int page) {
         MenuTemplate tmpl = menus.get("bazaar_sell_all");
         List<MarketItem> scope = ids.stream().map(market::get).filter(Objects::nonNull).toList();
-        List<BazaarService.SellAllLine> plan = service.sellAllPlan(player, scope);
+        List<BazaarService.SellAllLine> plan = service.sellAllPlan(player, scope, source);
         if (plan.isEmpty()) {
             return false;
         }
         OpenView view = new OpenView("bazaar_sell_all", categoryId, groupId, null);
         view.setPage(Math.max(1, page));
         Map<String, Long> shown = new LinkedHashMap<>();
-        plan.forEach(line -> shown.put(line.item().id(), (long) line.amount()));
-        view.setSellAll(new OpenView.SellAllScope(scopeName, ids, shown));
+        Map<String, Long> shownStored = new LinkedHashMap<>();
+        for (BazaarService.SellAllLine line : plan) {
+            if (line.held() > 0) {
+                shown.put(line.item().id(), line.held());
+            }
+            if (line.stored() > 0) {
+                shownStored.put(line.item().id(), line.stored());
+            }
+        }
+        view.setSellAll(new OpenView.SellAllScope(scopeName, ids, source, shown, shownStored));
 
         Map<String, String> ph = new HashMap<>();
         ph.put("rbazaar_sell_all_scope", scopeName);
@@ -307,12 +322,84 @@ public final class GuiManager {
                 messages.send(player, "history.failed", "&cCould not read your trades. Please try again.");
                 return;
             }
-            boolean nothingElse = from == null ? player.getOpenInventory().getType() == InventoryType.CRAFTING
-                    || player.getOpenInventory().getType() == InventoryType.CREATIVE : viewOf(player) != null;
-            if (player.isOnline() && !player.isDead() && nothingElse) {
+            if (nothingElse(player, from)) {
                 openHistory(player, trades, 1);
             }
         });
+    }
+
+    // false once the player closed the menu they came from, or opened something else, while the database was read
+    private boolean nothingElse(Player player, OpenView from) {
+        boolean free = from == null ? player.getOpenInventory().getType() == InventoryType.CRAFTING
+                || player.getOpenInventory().getType() == InventoryType.CREATIVE : viewOf(player) != null;
+        return player.isOnline() && !player.isDead() && free;
+    }
+
+    /** Reads the player's orders, then opens them unless the player has opened something else since. */
+    public void openOrders(Player player) {
+        openOrders(player, 1, false);
+    }
+
+    /** Reads the orders again if the player still has them open, e.g. after collecting one. */
+    public void refreshOrders(Player player) {
+        OpenView open = viewOf(player);
+        if (open != null && open.orders() != null) {
+            openOrders(player, open.page(), true);
+        }
+    }
+
+    private void openOrders(Player player, int page, boolean again) {
+        OpenView from = viewOf(player);
+        orders.list(player).thenAccept(found -> {
+            OpenView now = viewOf(player);
+            if (found == null || !nothingElse(player, from) || again && (now == null || now.orders() == null)) {
+                return;
+            }
+            if (again) {
+                refreshing.put(player.getUniqueId(), Redraw.AFTER_ACTION);
+            }
+            try {
+                openOrders(player, found, page);
+            } finally {
+                refreshing.remove(player.getUniqueId());
+            }
+        });
+    }
+
+    void openOrders(Player player, List<Order> found, int page) {
+        MenuTemplate tmpl = menus.get("bazaar_orders");
+        OpenView view = new OpenView("bazaar_orders", null, null);
+        view.setPage(Math.max(1, page));
+        view.setOrders(found);
+        Inventory inv = BazaarMenuHolder.create(tmpl.size(), Text.color(tmpl.title()));
+        tmpl.applyFiller(inv);
+        placeFixedSlots(tmpl, inv, view, Map.of());
+        placeArrows(tmpl, inv, view);
+        MenuTemplate.Content content = tmpl.content();
+        if (content != null) {
+            paginate(tmpl, inv, view, found.size(), index -> -1, (index, slot) -> {
+                Map<String, String> ph = orders.placeholders(found.get(index));
+                inv.setItem(slot, content.template().build(eco, ph, content.lore()));
+                view.bind(slot, resolveEffects(content.leftClick(), ph), resolveEffects(content.rightClick(), ph));
+            });
+        }
+        show(player, tmpl, inv, view);
+    }
+
+    /** The screen that shows an order before it is placed. */
+    public void openOrderConfirm(Player player, String itemId, OpenView.OrderDraft draft) {
+        MarketItem item = market.get(itemId);
+        if (item == null) {
+            return;
+        }
+        MenuTemplate tmpl = menus.get("bazaar_order_confirm");
+        OpenView view = new OpenView("bazaar_order_confirm", item.categoryId(), itemId);
+        view.setDraft(draft);
+        Map<String, String> ph = orders.draftPlaceholders(item, draft.side(), draft.amount(), draft.price(), player);
+        Inventory inv = BazaarMenuHolder.create(tmpl.size(), Text.color(applyMap(tmpl.title(), ph)));
+        tmpl.applyFiller(inv);
+        placeFixedSlots(tmpl, inv, view, ph);
+        show(player, tmpl, inv, view);
     }
 
     void openHistory(Player player, List<BazaarDatabase.LoggedTrade> trades, int page) {
@@ -471,9 +558,12 @@ public final class GuiManager {
                 case "bazaar_buy" -> openBuy(player, v.itemId());
                 case "bazaar_search" -> openSearch(player, v.query(), v.page());
                 case "bazaar_trends" -> openTrends(player);
+                case "bazaar_orders" -> openOrders(player, v.orders(), v.page());
+                case "bazaar_order_confirm" -> openOrderConfirm(player, v.itemId(), v.draft());
                 case "bazaar_history" -> openHistory(player, v.history(), v.page());
                 case "bazaar_sell_all" -> {
-                    if (!openSellAll(player, v.sellAll().name(), v.sellAll().ids(), v.categoryId(), v.groupId(), v.page())) {
+                    if (!openSellAll(player, v.sellAll().name(), v.sellAll().ids(), v.sellAll().source(),
+                            v.categoryId(), v.groupId(), v.page())) {
                         openParent(player, v);
                     }
                 }
@@ -530,6 +620,9 @@ public final class GuiManager {
             }
             List<MenuEffect> left = resolveEffects(slot.leftClick(), ph);
             List<MenuEffect> right = resolveEffects(slot.rightClick(), ph);
+            if (forOrders(left, right) && !orders.enabled()) {
+                continue;       // buttons for something that is turned off are not drawn
+            }
             boolean disabled = tradeTurnedOff(left, right, view.itemId());
             ItemSpec spec = disabled && slot.disabledItem() != null ? slot.disabledItem() : slot.item();
             List<String> lore = disabled && slot.disabledLore() != null ? slot.disabledLore() : slot.lore();
@@ -537,6 +630,10 @@ public final class GuiManager {
             // still bound: a click on a turned-off button is refused with a message by the dispatcher
             view.bind(slot.index(), left, right);
         }
+    }
+
+    private static boolean forOrders(List<MenuEffect> left, List<MenuEffect> right) {
+        return Stream.concat(nullToEmpty(left).stream(), nullToEmpty(right).stream()).anyMatch(MenuEffect::forOrders);
     }
 
     // true when the slot trades and every trade on it is in a direction its item has turned off

@@ -7,6 +7,8 @@ import com.mystipixel.royalbazaar.market.TradeResult;
 import com.mystipixel.royalbazaar.market.TradeSide;
 import com.mystipixel.royalbazaar.message.MessageManager;
 import com.mystipixel.royalbazaar.service.BazaarService;
+import com.mystipixel.royalbazaar.service.OrderService;
+import com.mystipixel.royalbazaar.service.SellSource;
 import com.mystipixel.royalbazaar.util.Text;
 import org.bukkit.Sound;
 import org.bukkit.entity.Player;
@@ -15,22 +17,27 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /** Runs the effect list bound to a clicked slot. Unknown effect ids are ignored so a typo can't break a menu. */
 public final class EffectDispatcher {
 
     private final GuiManager gui;
     private final BazaarService service;
+    private final OrderService orders;
+    private Predicate<Player> mayOpen = player -> true;
     private final AmountPrompt prompt;
     private final MessageManager messages;
     private final MarketManager market;
     private final TextInput textInput;
 
-    public EffectDispatcher(GuiManager gui, BazaarService service, AmountPrompt prompt, MessageManager messages, MarketManager market, TextInput textInput) {
+    public EffectDispatcher(GuiManager gui, BazaarService service, OrderService orders, AmountPrompt prompt,
+                            MessageManager messages, MarketManager market, TextInput textInput) {
         this.textInput = textInput;
         this.market = market;
         this.gui = gui;
         this.service = service;
+        this.orders = orders;
         this.prompt = prompt;
         this.messages = messages;
     }
@@ -71,9 +78,18 @@ public final class EffectDispatcher {
             case "rbazaar_sell" -> trade(player, e, false);
             case "rbazaar_buy_prompt" -> prompt.begin(player, e.argString("item", null), true);
             case "rbazaar_sell_prompt" -> prompt.begin(player, e.argString("item", null), false);
-            case "rbazaar_sell_all" -> sellAll(player, e.argString("scope", "category"));
+            case "rbazaar_sell_all" -> sellAll(player, e.argString("scope", "category"),
+                    SellSource.parse(e.argString("sacks", null), service.sellAllSource()));
             case "rbazaar_sell_all_confirm" -> confirmSellAll(player);
             case "rbazaar_open_history" -> gui.openHistory(player);
+            case "rbazaar_open_orders" -> gui.openOrders(player);
+            case "rbazaar_order_buy_prompt" -> prompt.beginOrder(player, e.argString("item", itemOf(player)), TradeSide.BUY);
+            case "rbazaar_order_sell_prompt" -> prompt.beginOrder(player, e.argString("item", itemOf(player)), TradeSide.SELL);
+            case "rbazaar_order_confirm" -> placeOrder(player);
+            case "rbazaar_order_collect" -> orders.collect(player, e.argLong("order", -1))
+                    .thenAccept(done -> gui.refreshOrders(player));
+            case "rbazaar_order_cancel" -> orders.cancel(player, e.argLong("order", -1))
+                    .thenAccept(done -> gui.refreshOrders(player));
             case "rbazaar_open_trends" -> gui.openTrends(player);
             case "rbazaar_search" -> beginSearch(player);
             case "rbazaar_back" -> goBack(player);
@@ -111,6 +127,20 @@ public final class EffectDispatcher {
             sendFeedback(player, result);
             gui.refresh(player);
         });
+    }
+
+    private void placeOrder(Player player) {
+        OpenView view = gui.viewOf(player);
+        if (view == null || view.draft() == null) {
+            return;
+        }
+        orders.place(player, view.draft().side(), view.itemId(), view.draft().amount(), view.draft().price())
+                .thenAccept(placed -> {
+                    OpenView now = gui.viewOf(player);
+                    if (placed && now != null && now.draft() != null) {
+                        gui.openProduct(player, now.itemId());
+                    }
+                });
     }
 
     private void openMenu(Player player, String menu, String category, String group) {
@@ -159,7 +189,7 @@ public final class EffectDispatcher {
 
     // sells the whole inventory everywhere except inside a group, where it narrows to that group;
     // scope: all forces the whole inventory there too
-    private void sellAll(Player player, String scope) {
+    private void sellAll(Player player, String scope, SellSource source) {
         OpenView view = gui.viewOf(player);
         String categoryId = view == null ? null : view.categoryId();
         String groupId = view == null ? null : view.groupId();
@@ -171,17 +201,17 @@ public final class EffectDispatcher {
             what = messages.get("sell-all.scope-group", "this group");
         } else {
             items = market.all();
-            what = messages.get("sell-all.scope-inventory", "your inventory");
+            what = scopeName(messages, source);
         }
         if (service.config().sellAllConfirm()) {
             List<String> ids = items.stream().map(MarketItem::id).toList();
-            if (!gui.openSellAll(player, what, ids, categoryId, groupId, 1)) {
+            if (!gui.openSellAll(player, what, ids, source, categoryId, groupId, 1)) {
                 messages.send(player, "sell-all.nothing", "&eNothing in {scope} could be sold here.",
                         Map.of("scope", what));
             }
             return;
         }
-        service.sellAll(player, items).thenAccept(result -> {
+        service.sellAll(player, items, source).thenAccept(result -> {
             sendSellAllSummary(messages, player, what, result);
             gui.refresh(player);
         });
@@ -193,13 +223,22 @@ public final class EffectDispatcher {
         if (view == null || view.sellAll() == null) {
             return;
         }
-        service.sellAll(player, view.sellAll().shown()).thenAccept(result -> {
+        service.sellAll(player, view.sellAll().shown(), view.sellAll().shownStored()).thenAccept(result -> {
             sendSellAllSummary(messages, player, view.sellAll().name(), result);
             OpenView now = gui.viewOf(player);
             if (now != null && now.sellAll() != null) {
                 gui.openParent(player, now);
             }
         });
+    }
+
+    /** {scope} for a sell-all of everything. */
+    public static String scopeName(MessageManager messages, SellSource source) {
+        return switch (source) {
+            case INVENTORY -> messages.get("sell-all.scope-inventory", "your inventory");
+            case SACKS -> messages.get("sell-all.scope-sacks", "your sacks");
+            case BOTH -> messages.get("sell-all.scope-both", "your inventory and sacks");
+        };
     }
 
     /** Also used by /bazaar sellall. {@code scope} fills {scope} in sell-all.nothing. */
@@ -214,7 +253,7 @@ public final class EffectDispatcher {
                     Map.of("scope", scope));
         } else {
             messages.send(player, "sell-all.done",
-                    "&aSold &f{units}&a from &f{items}&a item type(s) for &6{proceeds}&a.",
+                    "&aSold &f{units}&a from &f{items}&a item type(s) for &6${proceeds}&a.",
                     Map.of("units", String.valueOf(result.units()),
                             "items", String.valueOf(result.distinctItems()),
                             "proceeds", String.format("%,.2f", result.proceeds())));
@@ -274,6 +313,11 @@ public final class EffectDispatcher {
 
     // parent is worked out from the open view, not fixed per menu: a product can be reached from a
     // group or from a search
+    /** Who may open the bazaar. Whoever refuses has told the player. Set once in onEnable. */
+    public void mayOpen(Predicate<Player> allowed) {
+        this.mayOpen = allowed;
+    }
+
     private void goBack(Player player) {
         OpenView view = gui.viewOf(player);
         if (view == null) {
@@ -281,8 +325,8 @@ public final class EffectDispatcher {
             return;
         }
         String itemId = view.itemId();
-        if ("bazaar_buy".equals(view.menuId()) && itemId != null) {
-            gui.openProduct(player, itemId);        // the buy menu sits under the product page
+        if (("bazaar_buy".equals(view.menuId()) || view.draft() != null) && itemId != null) {
+            gui.openProduct(player, itemId);        // these sit under the product page
             return;
         }
         if (itemId != null) {
@@ -302,6 +346,11 @@ public final class EffectDispatcher {
         }
         if (view.groupId() != null && view.categoryId() != null) {
             gui.openCategory(player, view.categoryId(), 1);
+            return;
+        }
+        // the orders open at any level, the bazaar behind them doesn't
+        if (view.orders() != null && !mayOpen.test(player)) {
+            player.closeInventory();
             return;
         }
         gui.openDefault(player);
@@ -327,7 +376,10 @@ public final class EffectDispatcher {
     private void turnPage(Player player, int page) {
         OpenView view = gui.viewOf(player);
         if (view != null && view.sellAll() != null) {
-            gui.openSellAll(player, view.sellAll().name(), view.sellAll().ids(), view.categoryId(), view.groupId(), page);
+            gui.openSellAll(player, view.sellAll().name(), view.sellAll().ids(), view.sellAll().source(),
+                    view.categoryId(), view.groupId(), page);
+        } else if (view != null && view.orders() != null) {
+            gui.openOrders(player, view.orders(), page);
         } else if (view != null && view.history() != null) {
             gui.openHistory(player, view.history(), page);
         } else if (view != null && view.query() != null) {

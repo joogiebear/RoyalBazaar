@@ -1,5 +1,6 @@
 package com.mystipixel.royalbazaar.config;
 
+import com.mystipixel.royalcommon.config.MissingKeys;
 import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcommon.config.ConfigFile;
 import org.bukkit.Bukkit;
@@ -41,6 +42,7 @@ public final class PluginConfig {
         this.config = ConfigFile.of(plugin, "config.yml").build();
         this.files = new YamlFiles(plugin.getDataFolder(), plugin::getResource, plugin.getLogger());
         config.load();
+        MissingKeys.in(config).applyAndLog();
         writeDefaultCategories();
     }
 
@@ -87,6 +89,11 @@ public final class PluginConfig {
     /** Days of price history to keep. 0 or less disables pruning (keep everything). */
     public int historyRetentionDays() {
         return config.yaml().getInt("engine.history-retention-days", 30);
+    }
+
+    /** Days every snapshot is kept before the history is thinned to one point an hour. 0 or less never thins it. */
+    public int fullHistoryDays() {
+        return config.yaml().getInt("engine.history-full-days", 2);
     }
 
     public double emaAlpha() {
@@ -142,6 +149,11 @@ public final class PluginConfig {
         return Bukkit.getPluginManager().getPlugin(MAYORS) != null;
     }
 
+    /** How money is written in menus and messages, see {@link Currency}. */
+    public String currency() {
+        return config.yaml().getString("currency", Currency.DEFAULT);
+    }
+
     /** How often the prices on open product and buy menus are updated. 0 or less turns that off. */
     public long menuRefreshTicks() {
         return Math.max(0L, config.yaml().getLong("gui.refresh-seconds", 2L) * 20L);
@@ -150,6 +162,37 @@ public final class PluginConfig {
     /** Largest quantity one buy may request. 0 or less means no limit. */
     public long maxOrder() {
         return config.yaml().getLong("trading.max-order", 2304L);
+    }
+
+    /** The RoyalLevels level a player needs to use the Bazaar. 0 or less means none. */
+    public int minLevel() {
+        return config.yaml().getInt("trading.min-level", 0);
+    }
+
+    /** Whether players can place buy and sell orders. Off in a config from before orders. */
+    public boolean ordersEnabled() {
+        return config.yaml().getBoolean("orders.enabled", false);
+    }
+
+    /** How many orders a player (with RoyalSkyblock: a profile) can have at once. */
+    public int maxOpenOrders() {
+        return Math.max(1, config.yaml().getInt("orders.max-open", 7));
+    }
+
+    /** The most items one order can be for. */
+    public int maxOrderAmount() {
+        return Math.clamp(config.yaml().getLong("orders.max-amount", 71_680L), 1, 1_000_000);
+    }
+
+    /** How long an order stays open, or null when it never ends by itself. */
+    public Duration orderLifetime() {
+        double days = config.yaml().getDouble("orders.expire-days", 7);
+        return days > 0 ? Duration.ofMinutes(Math.max(1, Math.round(Math.min(days, 36_500) * 24 * 60))) : null;
+    }
+
+    /** How often open orders are compared with the prices. */
+    public Duration orderCheckInterval() {
+        return Duration.ofSeconds(Math.clamp(config.yaml().getLong("orders.check-seconds", 10L), 1, 3600));
     }
 
     /** {@code trading.sell-tax-percent} as a fraction, at most {@link #MAX_SELL_TAX}. */
@@ -164,6 +207,11 @@ public final class PluginConfig {
     /** Whether "sell all" shows what it is about to sell and waits for a click. */
     public boolean sellAllConfirm() {
         return config.yaml().getBoolean("trading.sell-all.confirm", false);
+    }
+
+    /** Whether "sell all" also sells what is in the player's sacks (RoyalSacks). */
+    public boolean sellAllIncludesSacks() {
+        return config.yaml().getBoolean("trading.sell-all.include-sacks", false);
     }
 
     /** Whether "sell all" leaves the hotbar alone. */

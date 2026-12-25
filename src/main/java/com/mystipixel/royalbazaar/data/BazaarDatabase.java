@@ -26,8 +26,11 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -40,7 +43,12 @@ import java.util.logging.Logger;
  */
 public final class BazaarDatabase {
 
-    static final int SCHEMA_VERSION = 3;
+    static final int SCHEMA_VERSION = 5;
+    static final String OLD_PROPERTIES = "useSSL=false";
+    static final String DEFAULT_PROPERTIES = "useSSL=false&allowPublicKeyRetrieval=true";
+    private static final long HOUR_MS = 60L * 60L * 1000L;
+    private static final long THIN_CHUNK_MS = 6 * HOUR_MS;
+    private static final int THIN_INSERT_ROWS = 200;
     // one for trades and one for the engine, whose statistics read a week of history; every transaction takes the
     // write lock up front and waits its turn for it
     private static final int SQLITE_CONNECTIONS = 2;
@@ -67,6 +75,7 @@ public final class BazaarDatabase {
     private Database database;
     private DataSource pool;
     private TxRunner db;
+    private OrderStore orders;
 
     public BazaarDatabase(File dataFolder, ConfigurationSection storageConfig, Logger logger) {
         this.dataFolder = dataFolder;
@@ -74,11 +83,22 @@ public final class BazaarDatabase {
         this.logger = logger;
     }
 
+    // MySQL 8 refuses the login without allowPublicKeyRetrieval when SSL is off. A config that still has the
+    // old shipped value gets it too (in memory only; the file is not rewritten).
+    static void allowMysql8Login(ConfigurationSection storage) {
+        if (OLD_PROPERTIES.equals(storage.getString("mysql.properties"))) {
+            storage.set("mysql.properties", DEFAULT_PROPERTIES);
+        }
+    }
+
     public void init() throws SQLException {
+        allowMysql8Login(config);
         this.database = Database.open(DatabaseSettings.from(config).poolName("RoyalBazaar").sqliteFile("bazaar.db")
-                .mysqlDatabase("royalbazaar").sqlitePoolSize(SQLITE_CONNECTIONS).build(), dataFolder, logger);
+                .mysqlDatabase("royalbazaar").mysqlProperties(DEFAULT_PROPERTIES)
+                .sqlitePoolSize(SQLITE_CONNECTIONS).build(), dataFolder, logger);
         this.pool = database.dataSource();
         this.db = database.tx();
+        this.orders = new OrderStore(db);
         try {
             migrate();
             if (!isMysql()) {
@@ -117,6 +137,11 @@ public final class BazaarDatabase {
         }
     }
 
+    /** Buy and sell orders. */
+    public OrderStore orders() {
+        return orders;
+    }
+
     /** On MySQL several servers can share the database. */
     public boolean isMysql() {
         return db.dialect() == Dialect.MYSQL;
@@ -153,8 +178,8 @@ public final class BazaarDatabase {
         int before = new SchemaVersion(db, "rb").ensure(SCHEMA_VERSION, (c, dialect, from, to) -> {
             if (from < 1) {
                 createTables(c, dialect);
-                addColumn(c, dialect, "frozen", dialect == Dialect.MYSQL ? "TINYINT NOT NULL DEFAULT 0" : "INTEGER NOT NULL DEFAULT 0");
-                addColumn(c, dialect, "version", dialect == Dialect.MYSQL ? "BIGINT NOT NULL DEFAULT 0" : "INTEGER NOT NULL DEFAULT 0");
+                addColumn(c, dialect, "rb_state", "frozen", dialect == Dialect.MYSQL ? "TINYINT NOT NULL DEFAULT 0" : "INTEGER NOT NULL DEFAULT 0");
+                addColumn(c, dialect, "rb_state", "version", dialect == Dialect.MYSQL ? "BIGINT NOT NULL DEFAULT 0" : "INTEGER NOT NULL DEFAULT 0");
                 createIndexIfMissing(c, dialect, "idx_rb_tx_ts", "rb_transactions", "ts");
             }
             if (from < 2) {
@@ -181,6 +206,12 @@ public final class BazaarDatabase {
                             + "ts BIGINT NOT NULL)");
                 }
                 createIndexIfMissing(c, dialect, "idx_rb_returns_player", "rb_returns", "player");
+            }
+            if (from < 4) {
+                addColumn(c, dialect, "rb_returns", "profile", "CHAR(36)");
+            }
+            if (from < 5) {
+                OrderStore.createTables(c, dialect);
             }
         });
         if (before < SCHEMA_VERSION) {
@@ -216,22 +247,23 @@ public final class BazaarDatabase {
         createIndexIfMissing(c, dialect, "idx_rb_tx_item", "rb_transactions", "item_id, ts");
     }
 
-    private void addColumn(Connection c, Dialect dialect, String column, String definition) throws SQLException {
+    private void addColumn(Connection c, Dialect dialect, String table, String column, String definition)
+            throws SQLException {
         String sql = dialect == Dialect.MYSQL
                 ? "SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE()"
-                        + " AND table_name = 'rb_state' AND column_name = ?"
-                : "SELECT 1 FROM pragma_table_info('rb_state') WHERE name = ? COLLATE NOCASE";
+                        + " AND table_name = '" + table + "' AND column_name = ?"
+                : "SELECT 1 FROM pragma_table_info('" + table + "') WHERE name = ? COLLATE NOCASE";
         if (exists(c, sql, column)) {
             return;
         }
         try (Statement st = c.createStatement()) {
-            st.executeUpdate("ALTER TABLE rb_state ADD COLUMN " + column + " " + definition);
+            st.executeUpdate("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
         }
     }
 
     // MySQL has no CREATE INDEX IF NOT EXISTS, so look first. Only in the current database: with
     // databaseTerm=SCHEMA the JDBC metadata lookup spans every database on the server
-    private static void createIndexIfMissing(Connection c, Dialect dialect, String name, String table, String columns)
+    static void createIndexIfMissing(Connection c, Dialect dialect, String name, String table, String columns)
             throws SQLException {
         String sql = dialect == Dialect.MYSQL
                 ? "SELECT 1 FROM information_schema.statistics WHERE table_schema = DATABASE()"
@@ -305,7 +337,7 @@ public final class BazaarDatabase {
                 rs.getInt("frozen") != 0, rs.getLong("version"), rs.getLong("updated_at"));
     }
 
-    private static StateRow lockedRow(Tx tx, String id) throws SQLException {
+    static StateRow lockedRow(Tx tx, String id) throws SQLException {
         if (!tx.lock("rb_state", "item_id", id)) {
             return null;
         }
@@ -317,7 +349,7 @@ public final class BazaarDatabase {
         }
     }
 
-    private static StateRow writeMid(Tx tx, StateRow row, double mid, long now) throws SQLException {
+    static StateRow writeMid(Tx tx, StateRow row, double mid, long now) throws SQLException {
         try (PreparedStatement ps = tx.connection().prepareStatement(
                 "UPDATE rb_state SET mid_price = ?, updated_at = ?, version = version + 1 WHERE item_id = ?")) {
             ps.setDouble(1, mid);
@@ -386,7 +418,7 @@ public final class BazaarDatabase {
         });
     }
 
-    private static long log(Tx tx, UUID player, String itemId, TradeSide side, long qty, double unitMid,
+    static long log(Tx tx, UUID player, String itemId, TradeSide side, long qty, double unitMid,
                             double total, long ts) throws SQLException {
         String sql = "INSERT INTO rb_transactions (ts, player, item_id, side, quantity, unit_mid, total)"
                 + " VALUES (?,?,?,?,?,?,?)";
@@ -405,8 +437,11 @@ public final class BazaarDatabase {
         }
     }
 
-    /** One stack waiting to go back to a seller who left while their sale was refused. */
-    public record PendingReturn(String itemId, byte[] stack) {
+    /**
+     * One stack waiting to go back to a seller who left while their sale was refused. {@code profile} is the
+     * profile it was taken from, or null when that is not known or there are none.
+     */
+    public record PendingReturn(String itemId, byte[] stack, UUID profile) {
     }
 
     /** Keeps stacks for a player who is not online to take them back. */
@@ -414,12 +449,13 @@ public final class BazaarDatabase {
         long now = System.currentTimeMillis();
         db.inTransaction(tx -> {
             try (PreparedStatement ps = tx.connection().prepareStatement(
-                    "INSERT INTO rb_returns (player, item_id, stack, ts) VALUES (?,?,?,?)")) {
+                    "INSERT INTO rb_returns (player, item_id, stack, ts, profile) VALUES (?,?,?,?,?)")) {
                 for (PendingReturn stack : stacks) {
                     ps.setString(1, player.toString());
                     ps.setString(2, stack.itemId());
                     ps.setBytes(3, stack.stack());
                     ps.setLong(4, now);
+                    ps.setString(5, stack.profile() == null ? null : stack.profile().toString());
                     ps.addBatch();
                 }
                 ps.executeBatch();
@@ -429,22 +465,45 @@ public final class BazaarDatabase {
     }
 
     /**
-     * Removes and returns everything kept for a player, in one transaction, so with servers sharing the
-     * database only one of them hands the stacks over. {@code beforeRemoval} sees each stack before the
-     * removal commits.
+     * Moves what is kept for {@code from}'s profile {@code fromProfile} to another player or profile. Doing it
+     * again changes nothing.
      */
-    public List<PendingReturn> takeReturns(UUID player, Consumer<PendingReturn> beforeRemoval) throws SQLException {
+    public int moveReturns(UUID from, UUID fromProfile, UUID to, UUID toProfile) throws SQLException {
+        return db.inTransaction(tx -> {
+            try (PreparedStatement ps = tx.connection().prepareStatement(
+                    "UPDATE rb_returns SET player = ?, profile = ? WHERE player = ? AND profile = ?")) {
+                ps.setString(1, to.toString());
+                ps.setString(2, toProfile.toString());
+                ps.setString(3, from.toString());
+                ps.setString(4, fromProfile.toString());
+                return ps.executeUpdate();
+            }
+        });
+    }
+
+    /**
+     * Removes and returns what is kept for a player, in one transaction, so with servers sharing the
+     * database only one of them hands the stacks over. {@code beforeRemoval} sees each stack before the
+     * removal commits. With {@code profile} given, stacks of the player's other profiles stay; null takes all.
+     */
+    public List<PendingReturn> takeReturns(UUID player, UUID profile, Consumer<PendingReturn> beforeRemoval)
+            throws SQLException {
         return db.inTransaction(tx -> {
             List<PendingReturn> out = new ArrayList<>();
             List<Long> ids = new ArrayList<>();
             String lock = db.dialect().forUpdate();
             try (PreparedStatement ps = tx.connection().prepareStatement(
-                    "SELECT id, item_id, stack FROM rb_returns WHERE player = ? ORDER BY id" + lock)) {
+                    "SELECT id, item_id, stack, profile FROM rb_returns WHERE player = ?"
+                            + (profile == null ? "" : " AND (profile IS NULL OR profile = ?)") + " ORDER BY id" + lock)) {
                 ps.setString(1, player.toString());
+                if (profile != null) {
+                    ps.setString(2, profile.toString());
+                }
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         ids.add(rs.getLong(1));
-                        out.add(new PendingReturn(rs.getString(2), rs.getBytes(3)));
+                        String of = rs.getString(4);
+                        out.add(new PendingReturn(rs.getString(2), rs.getBytes(3), of == null ? null : UUID.fromString(of)));
                     }
                 }
             }
@@ -783,14 +842,114 @@ public final class BazaarDatabase {
     }
 
     /**
+     * Thins the price history from {@code from} up to {@code before}: of each item's snapshots in an hour the first
+     * stays and, with {@code keepExtremes}, the lowest and the highest. Goes a quarter of a day per transaction so
+     * trades get in between. Returns where it got to when {@code stop} ended it, otherwise {@code before}.
+     */
+    public long thinHistory(long from, long before, boolean keepExtremes, BooleanSupplier stop) throws SQLException {
+        long at = oldestSnapshot(from);
+        while (at < before) {
+            if (stop.getAsBoolean()) {
+                return at;
+            }
+            long start = at;
+            long until = Math.min(before, start - start % HOUR_MS + THIN_CHUNK_MS);
+            db.inTransaction(tx -> {
+                thinChunk(tx.connection(), start, until, keepExtremes);
+                return null;
+            });
+            at = oldestSnapshot(until);      // skips a gap in the history
+        }
+        return before;
+    }
+
+    // the oldest snapshot from this time on, or Long.MAX_VALUE
+    private long oldestSnapshot(long from) throws SQLException {
+        try (Connection c = pool.getConnection();
+             PreparedStatement ps = c.prepareStatement("SELECT MIN(ts) FROM rb_history WHERE ts >= ?")) {
+            ps.setLong(1, from);
+            try (ResultSet rs = ps.executeQuery()) {
+                long ts = rs.next() ? rs.getLong(1) : 0;
+                return rs.wasNull() ? Long.MAX_VALUE : ts;
+            }
+        }
+    }
+
+    // writes the few rows that stay again instead of naming the many that go
+    private void thinChunk(Connection c, long from, long until, boolean keepExtremes) throws SQLException {
+        Map<String, Hour> hours = new LinkedHashMap<>();
+        int rows = 0;
+        try (PreparedStatement ps = c.prepareStatement("SELECT item_id, ts, mid_price FROM rb_history" + byTimestamp()
+                + " WHERE ts >= ? AND ts < ? ORDER BY ts")) {
+            ps.setLong(1, from);
+            ps.setLong(2, until);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    rows++;
+                    Snapshot next = new Snapshot(rs.getString(1), rs.getLong(2), rs.getDouble(3));
+                    hours.merge(next.itemId() + ' ' + next.ts() / HOUR_MS, new Hour(next, next, next), Hour::with);
+                }
+            }
+        }
+        Set<Snapshot> stay = new LinkedHashSet<>();
+        for (Hour hour : hours.values()) {
+            stay.add(hour.first());
+            if (keepExtremes) {
+                // a price that only repeats the first adds nothing
+                if (hour.low().mid() < hour.first().mid()) {
+                    stay.add(hour.low());
+                }
+                if (hour.high().mid() > hour.first().mid()) {
+                    stay.add(hour.high());
+                }
+            }
+        }
+        if (stay.size() == rows) {
+            return;
+        }
+        try (PreparedStatement ps = c.prepareStatement("DELETE FROM rb_history WHERE ts >= ? AND ts < ?")) {
+            ps.setLong(1, from);
+            ps.setLong(2, until);
+            ps.executeUpdate();
+        }
+        List<Snapshot> left = List.copyOf(stay);
+        for (int i = 0; i < left.size(); i += THIN_INSERT_ROWS) {
+            List<Snapshot> some = left.subList(i, Math.min(left.size(), i + THIN_INSERT_ROWS));
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO rb_history (item_id, ts, mid_price) VALUES "
+                    + String.join(",", Collections.nCopies(some.size(), "(?,?,?)")))) {
+                int at = 1;
+                for (Snapshot row : some) {
+                    ps.setString(at++, row.itemId());
+                    ps.setLong(at++, row.ts());
+                    ps.setDouble(at++, row.mid());
+                }
+                ps.executeUpdate();
+            }
+        }
+    }
+
+    private record Snapshot(String itemId, long ts, double mid) {
+    }
+
+    private record Hour(Snapshot first, Snapshot low, Snapshot high) {
+        Hour with(Hour later) {
+            return new Hour(first, later.low.mid < low.mid ? later.low : low, later.high.mid > high.mid ? later.high : high);
+        }
+    }
+
+    /**
      * Each item's average mid in each of the {@code steps} spans of {@code stepMs} from {@code sinceTs} on; 0 for
-     * a span without a snapshot.
+     * a span without a snapshot. Spans of more than an hour count the first snapshot of each hour, so a price counts
+     * the same before and after {@link #thinHistory}.
      */
     public Map<String, double[]> priceSteps(long sinceTs, long stepMs, int steps) throws SQLException {
         Map<String, double[]> out = new HashMap<>();
         String divide = db.dialect() == Dialect.MYSQL ? " DIV " : " / ";
-        String sql = "SELECT item_id, (ts - " + sinceTs + ")" + divide + stepMs + " AS step, AVG(mid_price) FROM rb_history"
-                + byTimestamp() + " WHERE ts >= ? AND ts < ? GROUP BY item_id, step";
+        String range = " FROM rb_history" + byTimestamp() + " WHERE ts >= ? AND ts < ?";
+        String from = stepMs <= HOUR_MS ? range : " FROM rb_history h JOIN (SELECT item_id AS id, MIN(ts) AS first" + range
+                + " GROUP BY item_id, ts" + divide + HOUR_MS + ") x ON h.item_id = x.id AND h.ts = x.first";
+        String sql = "SELECT item_id, (ts - " + sinceTs + ")" + divide + stepMs + " AS step, AVG(mid_price)" + from
+                + " GROUP BY item_id, step";
         try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setLong(1, sinceTs);
             ps.setLong(2, sinceTs + stepMs * steps);

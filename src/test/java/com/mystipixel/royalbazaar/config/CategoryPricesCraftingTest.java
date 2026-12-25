@@ -21,6 +21,8 @@ import java.util.TreeMap;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 // Same rule as `python3 tools/verify_bazaar.py crafting`: with every item at its base price, and again with
@@ -75,6 +77,40 @@ class CategoryPricesCraftingTest {
                 .count();
         assertTrue(cooked > 50, "only " + cooked + " cooking recipes are made of listed items");
         assertTrue(listed.containsKey(FUEL), "the fuel item " + FUEL + " is not listed, so smelting would be free");
+    }
+
+    // two items that craft into each other must share one price, or players craft whichever is worth more
+    @Test
+    void itemsThatCraftBothWaysAreLinked() throws IOException {
+        Map<String, Listed> listed = loadShipped();
+        Map<String, String> family = new HashMap<>();
+        try (Stream<Path> s = Files.list(CATEGORIES)) {
+            for (Path file : s.toList()) {
+                ConfigurationSection items = YamlConfiguration.loadConfiguration(file.toFile())
+                        .getConfigurationSection("items");
+                for (String key : items.getKeys(false)) {
+                    String item = items.getString(key + ".item", "");
+                    family.put(item, items.getString(key + ".linked_to", item));
+                }
+            }
+        }
+        List<Recipe> single = loadRecipes().recipes().stream()
+                .filter(r -> !COOKING_KINDS.contains(r.kind()) && r.inputs().size() == 1
+                        && r.inputs().get(0).items().size() == 1).toList();
+        List<String> unlinked = new ArrayList<>();
+        for (Recipe there : single) {
+            String from = there.inputs().get(0).items().get(0);
+            if (!listed.containsKey(from) || !listed.containsKey(there.output())) {
+                continue;
+            }
+            for (Recipe back : single) {
+                if (back.output().equals(from) && back.inputs().get(0).items().get(0).equals(there.output())
+                        && !family.get("minecraft:" + from).equals(family.get("minecraft:" + there.output()))) {
+                    unlinked.add(from + " and " + there.output());
+                }
+            }
+        }
+        assertEquals(List.of(), unlinked);
     }
 
     @Test
@@ -174,25 +210,51 @@ class CategoryPricesCraftingTest {
         try (Stream<Path> s = Files.list(CATEGORIES)) {
             files = s.filter(p -> p.toString().endsWith(".yml")).sorted().toList();
         }
+        Map<Path, YamlConfiguration> loaded = new TreeMap<>();
+        Map<String, YamlConfiguration> byItem = new HashMap<>();
         for (Path file : files) {
             YamlConfiguration yml = YamlConfiguration.loadConfiguration(file.toFile());
+            loaded.put(file, yml);
+            for (String key : yml.getConfigurationSection("items").getKeys(false)) {
+                byItem.put(yml.getString("items." + key + ".item", ""), yml);
+            }
+        }
+        for (Path file : files) {
+            YamlConfiguration yml = loaded.get(file);
             ConfigurationSection defaults = yml.getConfigurationSection("defaults");
             ConfigurationSection items = yml.getConfigurationSection("items");
             for (String key : items.getKeys(false)) {
                 ConfigurationSection it = items.getConfigurationSection(key);
                 String item = it.getString("item", "");
-                if (!item.startsWith("minecraft:") || !it.isDouble("base_price") && !it.isInt("base_price")) {
+                double ratio = 1;
+                ConfigurationSection priced = it;
+                ConfigurationSection pricedDefaults = defaults;
+                if (it.isSet("linked_to")) {
+                    ratio = it.getDouble("ratio", 1);
+                    YamlConfiguration targetFile = byItem.get(it.getString("linked_to"));
+                    assertNotNull(targetFile, item + " is linked to an item that is not listed");
+                    priced = entry(targetFile, it.getString("linked_to"));
+                    pricedDefaults = targetFile.getConfigurationSection("defaults");
+                    assertFalse(priced.isSet("linked_to"), item + " is linked to an item that is itself linked");
+                }
+                if (!item.startsWith("minecraft:") || !priced.isDouble("base_price") && !priced.isInt("base_price")) {
                     continue;
                 }
                 TradeMode mode = TradeMode.parse(it.getString("trade_mode", defaults.getString("trade_mode", "both")));
                 listed.put(item.substring("minecraft:".length()), listed(file.getFileName() + " " + key,
-                        it.getDouble("base_price"),
+                        priced.getDouble("base_price") * ratio,
                         it.getDouble("spread", defaults.getDouble("spread", 0.05)),
-                        it.getDouble("floor_pct", defaults.getDouble("floor_pct", 0.4)),
+                        priced.getDouble("floor_pct", pricedDefaults.getDouble("floor_pct", 0.4)),
                         mode));
             }
         }
         return listed;
+    }
+
+    private static ConfigurationSection entry(YamlConfiguration yml, String item) {
+        ConfigurationSection items = yml.getConfigurationSection("items");
+        return items.getKeys(false).stream().map(items::getConfigurationSection)
+                .filter(it -> item.equals(it.getString("item"))).findFirst().orElseThrow();
     }
 
     private static Listed listed(String where, double base, double spread, double floorPct, TradeMode mode) {

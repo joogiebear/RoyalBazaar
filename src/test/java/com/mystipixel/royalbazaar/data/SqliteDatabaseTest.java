@@ -66,6 +66,44 @@ class SqliteDatabaseTest extends DatabaseScenarios {
     }
 
     @Test
+    void aVersionThreeDatabaseKeepsItsReturns() throws Exception {
+        java.util.UUID seller = java.util.UUID.randomUUID();
+        a.close();
+        b.close();
+        String url = "jdbc:sqlite:" + dataFolder.resolve("shared.db").toAbsolutePath();
+        try (Connection c = DriverManager.getConnection(url); Statement st = c.createStatement()) {
+            st.executeUpdate("ALTER TABLE rb_returns DROP COLUMN profile");
+            st.executeUpdate("UPDATE rb_schema_version SET version = 3");
+            st.executeUpdate("INSERT INTO rb_returns (player, item_id, stack, ts) VALUES ('" + seller
+                    + "', 'minecraft:wheat', x'01', 5)");
+        }
+        a = open();
+        b = open();
+        var kept = a.takeReturns(seller, java.util.UUID.randomUUID(), stack -> { });
+        assertEquals(1, kept.size(), "any profile gets what was kept before profiles were recorded");
+        assertNull(kept.getFirst().profile());
+    }
+
+    @Test
+    void aVersionFourDatabaseGetsTheOrderTables() throws Exception {
+        a.close();
+        b.close();
+        String url = "jdbc:sqlite:" + dataFolder.resolve("shared.db").toAbsolutePath();
+        try (Connection c = DriverManager.getConnection(url); Statement st = c.createStatement()) {
+            for (String table : List.of("rb_orders", "rb_order_items", "rb_order_moves")) {
+                st.executeUpdate("DROP TABLE " + table);
+            }
+            st.executeUpdate("UPDATE rb_schema_version SET version = 4");
+            st.executeUpdate("UPDATE rb_state SET mid_price = 12.5 WHERE item_id = 'minecraft:wheat'");
+        }
+        a = open();
+        b = open();
+        assertEquals(12.5, row(a, WHEAT).mid(), 1e-9);
+        assertEquals(List.of(), b.orders().open());
+        assertTrue(hasIndex(a, "rb_orders", "idx_rb_orders_status"));
+    }
+
+    @Test
     void startingCompactsAFileMostlyMadeOfPrunedHistory() throws Exception {
         a.close();
         b.close();

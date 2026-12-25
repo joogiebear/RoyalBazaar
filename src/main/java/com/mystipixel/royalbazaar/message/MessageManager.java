@@ -1,5 +1,6 @@
 package com.mystipixel.royalbazaar.message;
 
+import com.mystipixel.royalbazaar.config.Currency;
 import com.mystipixel.royalbazaar.config.YamlFiles;
 import com.mystipixel.royalbazaar.util.Text;
 import net.kyori.adventure.text.Component;
@@ -10,6 +11,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import java.io.File;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /** Loads {@code messages.yml}. Every key has an inline fallback, so the file is optional. */
 public final class MessageManager {
@@ -18,11 +20,13 @@ public final class MessageManager {
 
     private final JavaPlugin plugin;
     private final YamlFiles files;
+    private final Supplier<String> currency;
     private FileConfiguration messages;
 
-    public MessageManager(JavaPlugin plugin, YamlFiles files) {
+    public MessageManager(JavaPlugin plugin, YamlFiles files, Supplier<String> currency) {
         this.plugin = plugin;
         this.files = files;
+        this.currency = currency;
         saveDefault();
         reload();
     }
@@ -42,7 +46,7 @@ public final class MessageManager {
     }
 
     public String get(String key, String fallback) {
-        return messages.getString(key, fallback);
+        return Currency.apply(currency.get(), messages.getString(key, fallback));
     }
 
     // a list key; a plain string there counts as a one-line list

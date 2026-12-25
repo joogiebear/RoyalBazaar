@@ -121,7 +121,7 @@
         <dependency>
             <groupId>com.github.joogiebear</groupId>
             <artifactId>royal-common</artifactId>
-            <version>2026.52.0</version>
+            <version>2026.52.1</version>
         </dependency>
         <dependency>
             <groupId>org.bstats</groupId>

@@ -150,3 +150,15 @@ slots:
     column: 9
     left-click:
       - id: rbazaar_open_history
+
+  # not drawn while orders.enabled in config.yml is off
+  - item: writable_book name:"&6Your Orders"
+    lore:
+      - "&7Your buy and sell orders, and"
+      - "&7what is ready to collect."
+      - ""
+      - "&eClick to view"
+    row: 6
+    column: 6
+    left-click:
+      - id: rbazaar_open_orders

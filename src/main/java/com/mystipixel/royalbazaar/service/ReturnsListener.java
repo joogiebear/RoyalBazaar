@@ -4,7 +4,10 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
 
-/** Hands back items kept for a seller whose refused sale finished after they left. */
+/**
+ * Hands back items kept for a seller whose refused sale finished after they left. With RoyalSkyblock the profile
+ * is still loading here, and {@link com.mystipixel.royalbazaar.hooks.SkyblockProfiles} does it once it has.
+ */
 public final class ReturnsListener implements Listener {
 
     private final BazaarService service;

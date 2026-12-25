@@ -26,10 +26,17 @@ import java.util.logging.Logger;
  */
 public final class MarketEngine {
 
-    private static final long DAY_MS = 24L * 60L * 60L * 1000L;
+    private static final long HOUR_MS = 60L * 60L * 1000L;
+    private static final long DAY_MS = 24L * HOUR_MS;
+    // the 7-day low and high are read from the history, so they stay in it until it is safely past that
+    private static final int EXTREMES_DAYS = 8;
 
-    /** What the engine needs from the plugin each step; read on the main thread, used on the engine's thread. */
-    public record Settings(List<Curve> curves, long stepMs, long snapshotIntervalMs, int retentionDays) {
+    /**
+     * What the engine needs from the plugin each step; read on the main thread, used on the engine's thread.
+     * After {@code fullHistoryDays} the history is thinned to one point an hour; 0 or less keeps every snapshot.
+     */
+    public record Settings(List<Curve> curves, long stepMs, long snapshotIntervalMs, int retentionDays,
+                           int fullHistoryDays) {
     }
 
     private final BazaarDatabase database;
@@ -43,6 +50,9 @@ public final class MarketEngine {
     private DuplicateServerCheck duplicates;
     private long lastStep;
     private boolean statsWritten;
+    // how far the history is thinned already: to the hour's extremes, and to a single point an hour
+    private long thinned;
+    private long thinnedToOne;
 
     /**
      * @param onReverted gets the rows a step wrote, on the engine's thread
@@ -90,10 +100,18 @@ public final class MarketEngine {
                 logger.log(Level.WARNING, "Deleting old history failed; it is tried again after the next snapshot", e);
             }
         }
+        if (snapshot && now.fullHistoryDays() > 0) {
+            try {
+                thin(ts, now.fullHistoryDays());
+            } catch (SQLException e) {
+                logger.log(Level.WARNING, "Thinning the price history failed; it is tried again after the next snapshot", e);
+            }
+        }
+        // a week from a whole hour on, since thinning keeps the lowest and highest of whole hours;
         // the figures only move with the history; the first step also writes them, for a fresh lease holder
         if (snapshot || !statsWritten) {
             try {
-                Map<String, double[]> stats = database.writeStats(ts - 7L * DAY_MS, ts - DAY_MS);
+                Map<String, double[]> stats = database.writeStats(hour(ts - 7L * DAY_MS), ts - DAY_MS);
                 statsWritten = true;
                 if (!stopped) {
                     onStats.accept(stats);
@@ -102,6 +120,20 @@ public final class MarketEngine {
                 logger.log(Level.WARNING, "History stats failed", e);
             }
         }
+    }
+
+    // whole hours only, so an hour is never thinned by halves
+    private void thin(long now, int fullDays) throws SQLException {
+        long toOne = hour(now - Math.max(fullDays, EXTREMES_DAYS) * DAY_MS);
+        thinnedToOne = database.thinHistory(thinnedToOne, toOne, false, () -> stopped);
+        if (thinnedToOne >= toOne) {
+            long before = hour(now - fullDays * DAY_MS);
+            thinned = database.thinHistory(Math.max(thinned, toOne), before, true, () -> stopped);
+        }
+    }
+
+    private static long hour(long ts) {
+        return ts - Math.floorMod(ts, HOUR_MS);
     }
 
     /**

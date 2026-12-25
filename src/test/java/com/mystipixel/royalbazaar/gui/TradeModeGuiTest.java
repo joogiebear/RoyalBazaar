@@ -49,6 +49,8 @@ class TradeModeGuiTest {
     private final TextInput input = mock(TextInput.class);
     private final AmountPrompt prompt = mock(AmountPrompt.class);
     private final GuiManager gui = mock(GuiManager.class);
+    private final com.mystipixel.royalbazaar.service.OrderService orders =
+            mock(com.mystipixel.royalbazaar.service.OrderService.class);
 
     private MarketItem item(TradeMode mode) {
         MarketItem item = new MarketItem(ID, "test", null, "Stone", 10, 0.05, 1000, 0.02, 1, 100, mode);
@@ -57,7 +59,7 @@ class TradeModeGuiTest {
     }
 
     private EffectDispatcher dispatcher() {
-        return new EffectDispatcher(gui, service, prompt, messages, market, input);
+        return new EffectDispatcher(gui, service, orders, prompt, messages, market, input);
     }
 
     private void refuse(TradeSide side) {
@@ -69,7 +71,7 @@ class TradeModeGuiTest {
         verify(service, never()).buy(any(), anyString(), anyLong());
         verify(service, never()).sell(any(), anyString(), anyLong());
         verify(service, never()).fillAmount(any(), anyString());
-        verify(service, never()).sellAll(any(), anyCollection());
+        verify(service, never()).sellAll(any(), anyCollection(), any());
         verifyNoInteractions(input, prompt);
         verify(gui, never()).openBuy(any(), anyString());
         verify(player, never()).playSound(any(Location.class), any(Sound.class), anyFloat(), anyFloat());
@@ -123,7 +125,7 @@ class TradeModeGuiTest {
                 .when(input).request(eq(player), anyList(), any());
         when(messages.lines(anyString(), anyList())).thenAnswer(inv -> inv.getArgument(1));
         when(input.mayOpenMenu(player)).thenReturn(true);
-        new AmountPrompt(service, gui, messages, input).begin(player, ID, true);
+        new AmountPrompt(service, orders, market, gui, messages, input).begin(player, ID, true);
         when(service.buy(player, ID, 64)).thenReturn(CompletableFuture.completedFuture(
                 TradeResult.fail(TradeResult.Status.DISABLED, TradeSide.BUY, ID, "turned off")));
         callback.get().accept("64");
@@ -140,7 +142,7 @@ class TradeModeGuiTest {
         when(service.buy(player, ID, 64)).thenReturn(CompletableFuture.completedFuture(
                 TradeResult.fail(TradeResult.Status.DISABLED, TradeSide.BUY, ID, "no")));
         when(input.mayOpenMenu(player)).thenReturn(false);
-        new AmountPrompt(service, gui, messages, input).begin(player, ID, true);
+        new AmountPrompt(service, orders, market, gui, messages, input).begin(player, ID, true);
         callback.get().accept("64");
         dispatcher().run(player, List.of(new MenuEffect("rbazaar_buy_amount_prompt", Map.of("item", ID))));
         callback.get().accept("64");
@@ -152,7 +154,7 @@ class TradeModeGuiTest {
     @Test
     void mixedButtonIsOnlyDisabledWhenEveryTradeOnItIsOff() {
         item(TradeMode.SELL_ONLY);
-        GuiManager real = new GuiManager(menus, market, service, eco, mock(ItemNames.class), mock(MessageManager.class));
+        GuiManager real = new GuiManager(menus, market, service, orders, eco, mock(ItemNames.class), mock(MessageManager.class));
         List<MenuEffect> buy = List.of(new MenuEffect("rbazaar_buy", Map.of("item", ID)));
         List<MenuEffect> sell = List.of(new MenuEffect("rbazaar_sell", Map.of("item", ID)));
         List<MenuEffect> back = List.of(new MenuEffect("rbazaar_back", Map.of()));
@@ -195,7 +197,7 @@ class TradeModeGuiTest {
         Inventory inventory = mock(Inventory.class);
         when(inventory.getSize()).thenReturn(36);
 
-        GuiManager real = new GuiManager(menus, market, service, eco, mock(ItemNames.class), mock(MessageManager.class));
+        GuiManager real = new GuiManager(menus, market, service, orders, eco, mock(ItemNames.class), mock(MessageManager.class));
         try (MockedStatic<BazaarMenuHolder> holder = mockStatic(BazaarMenuHolder.class)) {
             holder.when(() -> BazaarMenuHolder.create(anyInt(), any())).thenReturn(inventory);
             InventoryView window = mock(InventoryView.class);
@@ -230,7 +232,7 @@ class TradeModeGuiTest {
         when(menus.get("bazaar_product")).thenReturn(template);
         Inventory inventory = mock(Inventory.class);
         when(inventory.getSize()).thenReturn(36);
-        GuiManager real = new GuiManager(menus, market, service, eco, mock(ItemNames.class), mock(MessageManager.class));
+        GuiManager real = new GuiManager(menus, market, service, orders, eco, mock(ItemNames.class), mock(MessageManager.class));
         try (MockedStatic<BazaarMenuHolder> holder = mockStatic(BazaarMenuHolder.class)) {
             holder.when(() -> BazaarMenuHolder.create(anyInt(), any())).thenReturn(inventory);
             InventoryView window = mock(InventoryView.class);
@@ -256,7 +258,7 @@ class TradeModeGuiTest {
         InventoryView window = mock(InventoryView.class);
         when(player.getOpenInventory()).thenReturn(window);
         when(window.getTopInventory()).thenReturn(mock(Inventory.class));
-        GuiManager real = new GuiManager(menus, market, service, eco, mock(ItemNames.class), mock(MessageManager.class));
+        GuiManager real = new GuiManager(menus, market, service, orders, eco, mock(ItemNames.class), mock(MessageManager.class));
         try (MockedStatic<BazaarMenuHolder> holder = mockStatic(BazaarMenuHolder.class)) {
             holder.when(() -> BazaarMenuHolder.create(anyInt(), any())).thenReturn(mock(Inventory.class));
             real.openProduct(player, ID);
@@ -273,12 +275,90 @@ class TradeModeGuiTest {
         when(template.title()).thenReturn("Product");
         when(template.slots()).thenReturn(List.of());
         when(menus.get("bazaar_product")).thenReturn(template);
-        GuiManager real = new GuiManager(menus, market, service, eco, mock(ItemNames.class), mock(MessageManager.class));
+        GuiManager real = new GuiManager(menus, market, service, orders, eco, mock(ItemNames.class), mock(MessageManager.class));
         real.close();
         try (MockedStatic<BazaarMenuHolder> holder = mockStatic(BazaarMenuHolder.class)) {
             holder.when(() -> BazaarMenuHolder.create(anyInt(), any())).thenReturn(mock(Inventory.class));
             real.openProduct(player, ID);
         }
         verify(player, never()).openInventory(any(Inventory.class));
+    }
+
+    private GuiManager drawn(List<MenuSlot> slots, Inventory inventory) {
+        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+        MenuTemplate template = mock(MenuTemplate.class);
+        when(template.size()).thenReturn(36);
+        when(template.title()).thenReturn("Product");
+        when(template.slots()).thenReturn(slots);
+        when(menus.get("bazaar_product")).thenReturn(template);
+        when(inventory.getSize()).thenReturn(36);
+        GuiManager real = new GuiManager(menus, market, service, orders, eco, mock(ItemNames.class), mock(MessageManager.class));
+        try (MockedStatic<BazaarMenuHolder> holder = mockStatic(BazaarMenuHolder.class)) {
+            holder.when(() -> BazaarMenuHolder.create(anyInt(), any())).thenReturn(inventory);
+            InventoryView window = mock(InventoryView.class);
+            when(player.getOpenInventory()).thenReturn(window);
+            when(window.getTopInventory()).thenReturn(inventory);
+            holder.when(() -> BazaarMenuHolder.isMenu(inventory)).thenReturn(true);
+            real.openProduct(player, ID);
+        }
+        return real;
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void orderButtonsAreOnlyDrawnWhileOrdersAreOn(boolean on) {
+        when(service.placeholders(item(TradeMode.BOTH), player)).thenReturn(Map.of());
+        when(orders.enabled()).thenReturn(on);
+        ItemSpec spec = mock(ItemSpec.class);
+        ItemStack icon = mock(ItemStack.class);
+        when(spec.build(any(), any(), any())).thenReturn(icon);
+        Inventory inventory = mock(Inventory.class);
+        GuiManager real = drawn(List.of(new MenuSlot(20, spec, List.of(),
+                List.of(new MenuEffect("rbazaar_order_buy_prompt", Map.of())), List.of(), null, null)), inventory);
+        verify(inventory, times(on ? 1 : 0)).setItem(20, icon);
+        assertEquals(on, real.viewOf(player).left(20) != null && !real.viewOf(player).left(20).isEmpty());
+    }
+
+    @Test
+    void anOrderIsAskedForInTwoStepsAndThenShown() {
+        MarketItem item = item(TradeMode.BOTH);
+        AtomicReference<Consumer<String>> callback = new AtomicReference<>();
+        doAnswer(inv -> { callback.set(inv.getArgument(2)); return null; })
+                .when(input).request(eq(player), anyList(), any());
+        when(messages.lines(anyString(), anyList())).thenAnswer(inv -> inv.getArgument(1));
+        when(orders.enabled()).thenReturn(true);
+        when(orders.currentPrice(item, TradeSide.BUY)).thenReturn("10.26");
+        when(orders.currentPrice(item, TradeSide.SELL)).thenReturn("9.75");
+        AmountPrompt real = new AmountPrompt(service, orders, market, gui, messages, input);
+        real.beginOrder(player, ID, TradeSide.BUY);
+        callback.get().accept("10,000");
+        verify(input).request(eq(player), eq(List.of("&fPlace a buy order", "&7The most you want to pay for one.",
+                "&7It costs $10.26 right now.")), any());
+        callback.get().accept("3.00004");
+        verify(gui).openOrderConfirm(player, ID, new OpenView.OrderDraft(TradeSide.BUY, 10_000, 3));
+
+        real.beginOrder(player, ID, TradeSide.SELL);
+        callback.get().accept("1.5");
+        verify(messages).send(player, "not-a-number", "&cNot a number.");
+        real.beginOrder(player, ID, TradeSide.SELL);
+        callback.get().accept("5");
+        when(orders.problemWith(TradeSide.SELL, ID, 5, 900)).thenReturn("too high");
+        callback.get().accept("900");
+        verify(messages).send(player, "trade.failed", "&c{reason}", Map.of("reason", "too high"));
+        verify(gui, times(1)).openOrderConfirm(any(), any(), any());
+    }
+
+    @Test
+    void theConfirmButtonPlacesTheOrderOnScreen() {
+        OpenView view = new OpenView("bazaar_order_confirm", "test", ID);
+        view.setDraft(new OpenView.OrderDraft(TradeSide.SELL, 40, 12.5));
+        when(gui.viewOf(player)).thenReturn(view);
+        when(orders.place(player, TradeSide.SELL, ID, 40, 12.5)).thenReturn(CompletableFuture.completedFuture(true));
+        dispatcher().run(player, List.of(new MenuEffect("rbazaar_order_confirm", Map.of())));
+        verify(gui).openProduct(player, ID);
+        when(orders.collect(player, 17)).thenReturn(CompletableFuture.completedFuture(true));
+        dispatcher().run(player, List.of(new MenuEffect("rbazaar_order_collect", Map.of("order", "17"))));
+        verify(orders).collect(player, 17);
+        verify(gui).refreshOrders(player);
     }
 }

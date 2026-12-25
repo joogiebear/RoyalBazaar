@@ -83,6 +83,7 @@ groups:
     icon: "minecraft:totem_of_undying"
     order: 16
 
+# An item with linked_to shares one price with the item it names, times ratio, so the two can't drift apart.
 items:
   # Bone
   bone:
@@ -92,7 +93,8 @@ items:
   bone_block:
     item: "minecraft:bone_block"
     group: bone
-    base_price: 14.1      # 9 bone meal = 3 bones
+    linked_to: "minecraft:bone_meal"
+    ratio: 9
 
   # String & Web
   string:
@@ -155,7 +157,8 @@ items:
   slime_block:
     item: "minecraft:slime_block"
     group: slime
-    base_price: 140.0     # 9x slime ball
+    linked_to: "minecraft:slime_ball"
+    ratio: 9
   magma_cream:
     item: "minecraft:magma_cream"
     group: slime

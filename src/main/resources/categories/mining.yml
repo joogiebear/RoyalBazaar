@@ -107,6 +107,7 @@ groups:
     icon: "minecraft:repeater"
     order: 22
 
+# An item with linked_to shares one price with the item it names, times ratio, so the two can't drift apart.
 items:
   # Stone & Cobblestone
   cobblestone:
@@ -189,7 +190,8 @@ items:
   coal_block:
     item: "minecraft:coal_block"
     group: coal
-    base_price: 45.0      # 9x coal
+    linked_to: "minecraft:coal"
+    ratio: 9
   coal_ore:
     item: "minecraft:coal_ore"
     group: coal
@@ -207,7 +209,8 @@ items:
   copper_block:
     item: "minecraft:copper_block"
     group: copper
-    base_price: 45.0      # 9x ingot
+    linked_to: "minecraft:copper_ingot"
+    ratio: 9
   copper_ore:
     item: "minecraft:copper_ore"
     group: copper
@@ -230,15 +233,18 @@ items:
   iron_nugget:
     item: "minecraft:iron_nugget"
     group: iron
-    base_price: 1.33      # 1/9 ingot
+    linked_to: "minecraft:iron_ingot"
+    ratio: 0.111111111111               # one ninth of an ingot
   iron_block:
     item: "minecraft:iron_block"
     group: iron
-    base_price: 108.0     # 9x ingot
+    linked_to: "minecraft:iron_ingot"
+    ratio: 9
   raw_iron_block:
     item: "minecraft:raw_iron_block"
     group: iron
-    base_price: 98.1      # 9x raw
+    linked_to: "minecraft:raw_iron"
+    ratio: 9
   iron_ore:
     item: "minecraft:iron_ore"
     group: iron
@@ -272,11 +278,13 @@ items:
   gold_nugget:
     item: "minecraft:gold_nugget"
     group: gold
-    base_price: 2.22      # 1/9 ingot
+    linked_to: "minecraft:gold_ingot"
+    ratio: 0.111111111111               # one ninth of an ingot
   gold_block:
     item: "minecraft:gold_block"
     group: gold
-    base_price: 180.0     # 9x ingot
+    linked_to: "minecraft:gold_ingot"
+    ratio: 9
   gold_ore:
     item: "minecraft:gold_ore"
     group: gold
@@ -294,7 +302,8 @@ items:
   redstone_block:
     item: "minecraft:redstone_block"
     group: redstone
-    base_price: 54.0      # 9x redstone
+    linked_to: "minecraft:redstone"
+    ratio: 9
   redstone_ore:
     item: "minecraft:redstone_ore"
     group: redstone
@@ -306,7 +315,8 @@ items:
   glowstone:
     item: "minecraft:glowstone"
     group: glowstone
-    base_price: 26.0      # 4 dust
+    linked_to: "minecraft:glowstone_dust"
+    ratio: 4
 
   # Lapis Lazuli
   lapis_lazuli:
@@ -316,7 +326,8 @@ items:
   lapis_block:
     item: "minecraft:lapis_block"
     group: lapis
-    base_price: 54.0      # 9x lapis
+    linked_to: "minecraft:lapis_lazuli"
+    ratio: 9
   lapis_ore:
     item: "minecraft:lapis_ore"
     group: lapis
@@ -330,7 +341,8 @@ items:
   quartz_block:
     item: "minecraft:quartz_block"
     group: quartz
-    base_price: 34.0      # 4 quartz
+    linked_to: "minecraft:quartz"
+    ratio: 4
   nether_quartz_ore:
     item: "minecraft:nether_quartz_ore"
     group: quartz
@@ -344,7 +356,8 @@ items:
   emerald_block:
     item: "minecraft:emerald_block"
     group: emerald
-    base_price: 540.0     # 9x emerald
+    linked_to: "minecraft:emerald"
+    ratio: 9
   emerald_ore:
     item: "minecraft:emerald_ore"
     group: emerald
@@ -359,7 +372,8 @@ items:
   diamond_block:
     item: "minecraft:diamond_block"
     group: diamond
-    base_price: 1080.0    # 9x diamond
+    linked_to: "minecraft:diamond"
+    ratio: 9
   diamond_ore:
     item: "minecraft:diamond_ore"
     group: diamond
@@ -411,7 +425,8 @@ items:
   clay:
     item: "minecraft:clay"
     group: earth
-    base_price: 12.5      # 4 clay balls
+    linked_to: "minecraft:clay_ball"
+    ratio: 4
   brick:
     item: "minecraft:brick"
     group: earth
@@ -504,7 +519,7 @@ items:
   redstone_lamp:
     item: "minecraft:redstone_lamp"
     group: redstone_gear
-    base_price: 52.3      # 4 redstone + glowstone
+    base_price: 51.5      # 4 redstone + glowstone
   tnt:
     item: "minecraft:tnt"
     group: redstone_gear
@@ -530,7 +545,8 @@ items:
   packed_ice:
     item: "minecraft:packed_ice"
     group: ice
-    base_price: 27.0
+    linked_to: "minecraft:ice"
+    ratio: 9
   # Snow
   snowball:
     item: "minecraft:snowball"
@@ -539,4 +555,5 @@ items:
   snow_block:
     item: "minecraft:snow_block"
     group: snow
-    base_price: 2.0
+    linked_to: "minecraft:snowball"
+    ratio: 4

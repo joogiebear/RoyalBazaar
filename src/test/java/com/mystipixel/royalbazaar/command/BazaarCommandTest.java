@@ -40,6 +40,8 @@ class BazaarCommandTest {
 
     private final GuiManager gui = mock(GuiManager.class);
     private final ServicesManager services = mock(ServicesManager.class);
+    private final com.mystipixel.royalbazaar.service.OrderService orders =
+            mock(com.mystipixel.royalbazaar.service.OrderService.class);
 
     private BazaarCommand command() {
         Server server = mock(Server.class);
@@ -47,7 +49,7 @@ class BazaarCommandTest {
         when(server.getServicesManager()).thenReturn(services);
         when(plugin.messages()).thenReturn(messages);
         when(messages.get(anyString(), anyString())).thenAnswer(i -> i.getArgument(1));
-        return new BazaarCommand(plugin, gui, market, service,
+        return new BazaarCommand(plugin, gui, market, service, orders,
                 new BazaarMarketService(messages, market, service, gui, null, List::of));
     }
 
@@ -119,10 +121,26 @@ class BazaarCommandTest {
                 10, 0.05, 1000, 0.02, 1, 100, TradeMode.BUY_ONLY));
         when(market.all()).thenReturn(all);
         when(service.config()).thenReturn(mock(com.mystipixel.royalbazaar.config.PluginConfig.class));
-        when(service.sellAll(eq(player), anyCollection())).thenReturn(
+        when(service.sellAllSource()).thenReturn(com.mystipixel.royalbazaar.service.SellSource.INVENTORY);
+        when(service.sellAll(eq(player), anyCollection(), any())).thenReturn(
                 CompletableFuture.completedFuture(new BazaarService.SellAllResult(0, 0, 0, 0)));
         command().onCommand(player, null, "bazaar", new String[]{"sellall"});
-        verify(service).sellAll(eq(player), argThat((Collection<MarketItem> scope) -> scope == all));
+        verify(service).sellAll(eq(player), argThat((Collection<MarketItem> scope) -> scope == all), any());
         verify(service, never()).sell(any(), anyString(), anyLong());
+    }
+
+    @Test
+    void whoMayNotOpenTheBazaarGetsNoMenuOfIt() {
+        Player player = mock(Player.class);
+        when(player.hasPermission("royalbazaar.use")).thenReturn(true);
+        BazaarCommand command = command();
+        command.mayOpen(p -> false);
+        for (String[] args : new String[][]{{}, {"history"}, {"sellall"}, {"farming"}}) {
+            command.onCommand(player, null, "bazaar", args);
+        }
+        verifyNoInteractions(gui, service);
+        command.mayOpen(p -> true);
+        command.onCommand(player, null, "bazaar", new String[]{"history"});
+        verify(gui).openHistory(player);
     }
 }

@@ -1,0 +1,85 @@
+# A player's buy and sell orders, newest first, opened with /bazaar orders or a button with rbazaar_open_orders.
+# The orders fill the mask's "0" slots and page themselves.
+#
+# Placeholders for the entries: %rbazaar_item%, %rbazaar_item_display%, %rbazaar_order_id%, %rbazaar_order_side%,
+# %rbazaar_order_status%, %rbazaar_order_amount%, %rbazaar_order_filled%, %rbazaar_order_filled_pct%,
+# %rbazaar_order_price%, %rbazaar_order_current_price%, %rbazaar_order_items_ready%,
+# %rbazaar_order_coins_ready%, %rbazaar_order_ends%
+# Click ids: rbazaar_order_collect, rbazaar_order_cancel (both need the order's id), rbazaar_back, close_inventory
+
+title: "&fBazaar &7» &fYour Orders"
+command: []
+rows: 6
+
+forwards-arrow:
+  item: arrow name:"&fNext Page"
+  enabled: true
+  row: 6
+  column: 8
+
+backwards-arrow:
+  item: arrow name:"&fPrevious Page"
+  enabled: true
+  row: 6
+  column: 2
+
+sounds:
+  open:
+    enabled: true
+    name: UI_BUTTON_CLICK
+    volume: 0.7
+    pitch: 1.2
+
+pages:
+  - page: 1
+    mask:
+      items:
+        - black_stained_glass_pane
+      pattern:
+        - "111111111"
+        - "100000001"
+        - "100000001"
+        - "100000001"
+        - "100000001"
+        - "111111111"
+
+content:
+  template:
+    item: "%rbazaar_item%"
+    name: "%rbazaar_order_side% &f%rbazaar_order_amount% %rbazaar_item_display%"
+    lore:
+      - "%rbazaar_order_status%"
+      - ""
+      - "&7Your price: &e$%rbazaar_order_price%"
+      - "&7Price now: &e$%rbazaar_order_current_price%"
+      - "&7Filled: &f%rbazaar_order_filled% &7of &f%rbazaar_order_amount% &7(%rbazaar_order_filled_pct%%)"
+      - "&7Time left: &f%rbazaar_order_ends%"
+      - ""
+      - "&7Ready to collect:"
+      - "&f%rbazaar_order_items_ready% &7items and &e$%rbazaar_order_coins_ready%"
+      - ""
+      - "&eLeft-click to collect."
+      - "&cRight-click to cancel and take everything back."
+    left-click:
+      - id: rbazaar_order_collect
+        args:
+          order: "%rbazaar_order_id%"
+    right-click:
+      - id: rbazaar_order_cancel
+        args:
+          order: "%rbazaar_order_id%"
+
+slots:
+  - item: arrow name:"&7« Back"
+    lore: []
+    row: 6
+    column: 4
+    left-click:
+      - id: rbazaar_back
+
+  - item: barrier name:"&cClose"
+    lore: []
+    row: 6
+    column: 6
+    left-click:
+      - id: close_inventory

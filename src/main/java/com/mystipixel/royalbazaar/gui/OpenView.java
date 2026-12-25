@@ -1,7 +1,10 @@
 package com.mystipixel.royalbazaar.gui;
 
 import com.mystipixel.royalbazaar.data.BazaarDatabase;
+import com.mystipixel.royalbazaar.data.Order;
 import com.mystipixel.royalbazaar.gui.menu.MenuEffect;
+import com.mystipixel.royalbazaar.market.TradeSide;
+import com.mystipixel.royalbazaar.service.SellSource;
 
 import java.util.HashMap;
 import java.util.List;
@@ -47,8 +50,29 @@ public final class OpenView {
 
     public void setHistory(List<BazaarDatabase.LoggedTrade> history) { this.history = history; }
 
-    /** What a sell-all screen covers. {@code shown} is what it listed, item to amount: a click sells no more than that. */
-    public record SellAllScope(String name, List<String> ids, Map<String, Long> shown) {
+    private List<Order> orders;
+
+    /** The orders an orders screen pages through, else null. */
+    public List<Order> orders() { return orders; }
+
+    public void setOrders(List<Order> orders) { this.orders = orders; }
+
+    /** An order waiting for the player's click. */
+    public record OrderDraft(TradeSide side, long amount, double price) {
+    }
+
+    private OrderDraft draft;
+
+    public OrderDraft draft() { return draft; }
+
+    public void setDraft(OrderDraft draft) { this.draft = draft; }
+
+    /**
+     * What a sell-all screen covers. {@code shown} and {@code shownStored} are what it listed from the inventory and
+     * from sacks, item to amount: a click sells no more than that.
+     */
+    public record SellAllScope(String name, List<String> ids, SellSource source, Map<String, Long> shown,
+                               Map<String, Long> shownStored) {
     }
 
     private SellAllScope sellAll;

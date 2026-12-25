@@ -50,6 +50,12 @@ public class VaultHook {
         return round(amount, RoundingMode.FLOOR);
     }
 
+    /** The least the economy can pay; a cent when it doesn't say. */
+    public double smallestCoin() {
+        int digits = economy.fractionalDigits();
+        return digits < 0 ? 0.01 : Math.pow(10, -digits);
+    }
+
     private double round(double amount, RoundingMode mode) {
         int digits = economy.fractionalDigits();
         if (digits < 0 || !Double.isFinite(amount)) {

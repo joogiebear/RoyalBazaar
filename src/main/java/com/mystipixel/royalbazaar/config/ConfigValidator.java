@@ -1,5 +1,6 @@
 package com.mystipixel.royalbazaar.config;
 
+import com.mystipixel.royalbazaar.hooks.LevelsHook;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.Set;
@@ -17,7 +18,16 @@ public final class ConfigValidator {
         this.config = config;
     }
 
+    /** Everything, for the start. */
     public void validate() {
+        validateSettings();
+        if (config.loadCategories().isEmpty()) {
+            warn("no categories/*.yml loaded; the bazaar will have nothing to trade.");
+        }
+    }
+
+    /** Only {@code config.yml}, for a reload, which reads the categories itself. */
+    public void validateSettings() {
         double alpha = config.emaAlpha();
         if (alpha <= 0 || alpha > 1) {
             warn("engine.trend-ema-alpha is " + alpha + "; expected a fraction in (0, 1] (e.g. 0.2). "
@@ -44,6 +54,18 @@ public final class ConfigValidator {
                     + " the most is 1. Using 1.");
         }
 
+        atLeastOne("orders.max-open", 7, Integer.MAX_VALUE);
+        atLeastOne("orders.max-amount", 71_680, 1_000_000);
+        atLeastOne("orders.check-seconds", 10, 3600);
+        if (!(config.yaml().getDouble("orders.expire-days", 7) >= 0)) {
+            warn("orders.expire-days is " + config.yaml().get("orders.expire-days") + "; expected a number of days, or 0"
+                    + " for never. Using " + (config.orderLifetime() == null ? "never." : "7."));
+        }
+
+        if (config.minLevel() > 0 && !LevelsHook.installed()) {
+            warn("trading.min-level is " + config.minLevel() + ", but RoyalLevels is not installed. It is ignored.");
+        }
+
         double tax = config.yaml().getDouble("trading.sell-tax-percent", 0);
         if (!(tax >= 0 && tax <= 90)) {
             warn("trading.sell-tax-percent is " + tax + "; expected 0 to 90. Using "
@@ -54,9 +76,12 @@ public final class ConfigValidator {
             warn("engine.flush-interval-seconds is no longer used: every trade is saved as it happens. "
                     + "You can delete the line.");
         }
+    }
 
-        if (config.loadCategories().isEmpty()) {
-            warn("no categories/*.yml loaded; the bazaar will have nothing to trade.");
+    private void atLeastOne(String key, long fallback, long most) {
+        long value = config.yaml().getLong(key, fallback);
+        if (value < 1 || value > most) {
+            warn(key + " is " + value + "; expected 1 to " + most + ". Using " + Math.clamp(value, 1L, most) + ".");
         }
     }
 
