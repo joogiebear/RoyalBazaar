@@ -18,7 +18,16 @@ public final class ConfigValidator {
         this.config = config;
     }
 
+    /** Everything, for the start. */
     public void validate() {
+        validateSettings();
+        if (config.loadCategories().isEmpty()) {
+            warn("no categories/*.yml loaded; the bazaar will have nothing to trade.");
+        }
+    }
+
+    /** Only {@code config.yml}, for a reload, which reads the categories itself. */
+    public void validateSettings() {
         double alpha = config.emaAlpha();
         if (alpha <= 0 || alpha > 1) {
             warn("engine.trend-ema-alpha is " + alpha + "; expected a fraction in (0, 1] (e.g. 0.2). "
@@ -58,10 +67,6 @@ public final class ConfigValidator {
         if (config.yaml().isSet("engine.flush-interval-seconds")) {
             warn("engine.flush-interval-seconds is no longer used: every trade is saved as it happens. "
                     + "You can delete the line.");
-        }
-
-        if (config.loadCategories().isEmpty()) {
-            warn("no categories/*.yml loaded; the bazaar will have nothing to trade.");
         }
     }
 
