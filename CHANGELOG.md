@@ -1,3 +1,36 @@
+## 2026.52.3 - 2026-12-25
+
+### Before you update
+- **Back up first.** Copy `plugins/RoyalBazaar/` and your database. The database is upgraded at the first start, and older versions refuse to open it afterwards.
+- Servers that share one MySQL database have to be stopped and updated together.
+- **Price history older than 2 days is now thinned, for good.** It keeps one point per hour, and for about a week also the lowest and highest price of each hour. This starts within minutes of the first start. To keep every point, add `history-full-days: 0` under `engine:` in `config.yml` **before** you start the new version.
+- New settings are added to your `config.yml` with their comments, after a backup. Your own values stay as they are.
+- Category files are not changed. In the new default files, storage blocks and nuggets share one price with their material. We recommend this for existing servers too. To get it, add the `linked_to` and `ratio` lines from the README to your files in `categories/` by hand, in place of `base_price`, then run `/bz reload`.
+- Menu files you already have are not changed. If you turn on orders, add the order buttons to `gui/bazaar_product.yml` and `gui/bazaar_category.yml` by hand. The README has them under "Buy and sell orders".
+- If you use orders, restart the server to update or change plugins. Do not reload plugins while the server runs.
+
+### Features
+- **Buy and sell orders.** Players set their own price for one item and pay up front with coins or items. The order fills when the bazaar's price reaches it, also while they are offline, and they collect the result later. Off by default (`orders.enabled`).
+- Orders are used with `/bz orders` and `/bz order <buy|sell> <item> <amount> <price>`. Limits are `orders.max-open` (7), `orders.max-amount` (71680) and `orders.expire-days` (7, `0` means never).
+- With RoyalSkyblock, orders belong to the profile that made them and need RoyalSkyblock 2026.52.2. With an older version, orders stay off and the console says so.
+- Staff can look at orders with `/bz admin orders <player>`. If the server stopped in the middle of an order and the plugin cannot tell how it ended, the order waits for staff and the console names it. Staff finish it with `/bz admin order-settle <hand-over> <done|undo>`.
+- Sell All can also sell from sacks (`trading.sell-all.include-sacks`). Off by default, and it needs RoyalSacks 2026.52.1. A single menu button can choose with `sacks: only`, `true` or `false`.
+- A minimum level for trading, using RoyalLevels (`trading.min-level`). The default `0` means off.
+- `currency` sets how prices are written, for example `"%amount% coins"`. The default looks the same as before.
+- New placeholders for price charts: `%rbazaar_sparkline_7d%` and `%rbazaar_sparkline_30d%`. The second one needs `history-retention-days` of 30 or more.
+- The database gets much smaller with the thinned history. A SQLite file shrinks after a restart.
+
+### Fixes
+- The plugin works on servers without libreforge again, with no red error at startup.
+- Login to MySQL 8 works with the default settings.
+- Items and coins stay correct after a crash.
+- A profile switch waits until a running trade is finished.
+- Normal items that got their RoyalItems look under older RoyalItems settings can be sold.
+- `/bz reload` now checks `config.yml` for mistakes too, not only the start.
+
+### Not tested
+- MariaDB.
+
 ## 2026.52.2 - 2026-12-24
 
 ### Before you update
