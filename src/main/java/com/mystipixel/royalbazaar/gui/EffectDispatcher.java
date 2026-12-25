@@ -7,6 +7,7 @@ import com.mystipixel.royalbazaar.market.TradeResult;
 import com.mystipixel.royalbazaar.market.TradeSide;
 import com.mystipixel.royalbazaar.message.MessageManager;
 import com.mystipixel.royalbazaar.service.BazaarService;
+import com.mystipixel.royalbazaar.service.OrderService;
 import com.mystipixel.royalbazaar.service.SellSource;
 import com.mystipixel.royalbazaar.util.Text;
 import org.bukkit.Sound;
@@ -22,16 +23,19 @@ public final class EffectDispatcher {
 
     private final GuiManager gui;
     private final BazaarService service;
+    private final OrderService orders;
     private final AmountPrompt prompt;
     private final MessageManager messages;
     private final MarketManager market;
     private final TextInput textInput;
 
-    public EffectDispatcher(GuiManager gui, BazaarService service, AmountPrompt prompt, MessageManager messages, MarketManager market, TextInput textInput) {
+    public EffectDispatcher(GuiManager gui, BazaarService service, OrderService orders, AmountPrompt prompt,
+                            MessageManager messages, MarketManager market, TextInput textInput) {
         this.textInput = textInput;
         this.market = market;
         this.gui = gui;
         this.service = service;
+        this.orders = orders;
         this.prompt = prompt;
         this.messages = messages;
     }
@@ -76,6 +80,14 @@ public final class EffectDispatcher {
                     SellSource.parse(e.argString("sacks", null), service.sellAllSource()));
             case "rbazaar_sell_all_confirm" -> confirmSellAll(player);
             case "rbazaar_open_history" -> gui.openHistory(player);
+            case "rbazaar_open_orders" -> gui.openOrders(player);
+            case "rbazaar_order_buy_prompt" -> prompt.beginOrder(player, e.argString("item", itemOf(player)), TradeSide.BUY);
+            case "rbazaar_order_sell_prompt" -> prompt.beginOrder(player, e.argString("item", itemOf(player)), TradeSide.SELL);
+            case "rbazaar_order_confirm" -> placeOrder(player);
+            case "rbazaar_order_collect" -> orders.collect(player, e.argLong("order", -1))
+                    .thenAccept(done -> gui.refreshOrders(player));
+            case "rbazaar_order_cancel" -> orders.cancel(player, e.argLong("order", -1))
+                    .thenAccept(done -> gui.refreshOrders(player));
             case "rbazaar_open_trends" -> gui.openTrends(player);
             case "rbazaar_search" -> beginSearch(player);
             case "rbazaar_back" -> goBack(player);
@@ -113,6 +125,20 @@ public final class EffectDispatcher {
             sendFeedback(player, result);
             gui.refresh(player);
         });
+    }
+
+    private void placeOrder(Player player) {
+        OpenView view = gui.viewOf(player);
+        if (view == null || view.draft() == null) {
+            return;
+        }
+        orders.place(player, view.draft().side(), view.itemId(), view.draft().amount(), view.draft().price())
+                .thenAccept(placed -> {
+                    OpenView now = gui.viewOf(player);
+                    if (placed && now != null && now.draft() != null) {
+                        gui.openProduct(player, now.itemId());
+                    }
+                });
     }
 
     private void openMenu(Player player, String menu, String category, String group) {
@@ -292,8 +318,8 @@ public final class EffectDispatcher {
             return;
         }
         String itemId = view.itemId();
-        if ("bazaar_buy".equals(view.menuId()) && itemId != null) {
-            gui.openProduct(player, itemId);        // the buy menu sits under the product page
+        if (("bazaar_buy".equals(view.menuId()) || view.draft() != null) && itemId != null) {
+            gui.openProduct(player, itemId);        // these sit under the product page
             return;
         }
         if (itemId != null) {
@@ -340,6 +366,8 @@ public final class EffectDispatcher {
         if (view != null && view.sellAll() != null) {
             gui.openSellAll(player, view.sellAll().name(), view.sellAll().ids(), view.sellAll().source(),
                     view.categoryId(), view.groupId(), page);
+        } else if (view != null && view.orders() != null) {
+            gui.openOrders(player, view.orders(), page);
         } else if (view != null && view.history() != null) {
             gui.openHistory(player, view.history(), page);
         } else if (view != null && view.query() != null) {

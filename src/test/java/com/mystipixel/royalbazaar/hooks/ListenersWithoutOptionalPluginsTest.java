@@ -19,6 +19,7 @@ class ListenersWithoutOptionalPluginsTest {
             "com.mystipixel.royalbazaar.gui.TextInput",
             "com.mystipixel.royalbazaar.hooks.LibreforgeTriggers",
             "com.mystipixel.royalbazaar.hooks.SkyblockGate",
+            "com.mystipixel.royalbazaar.service.OrderListener",
             "com.mystipixel.royalbazaar.service.ReturnsListener"})
     void listenerCanBeRegistered(String name) throws Exception {
         URL classes = LibreforgeTriggers.class.getProtectionDomain().getCodeSource().getLocation();

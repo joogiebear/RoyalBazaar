@@ -79,6 +79,23 @@ trading:
   # annotate items (an anti-dupe ownership mark, for example "antidupepro"), so tagged stacks still sell.
   ignored-data-namespaces: []
 
+# Buy and sell orders: a player names a price ("buy 10,000 wheat at 3 or less") and the order fills by itself once
+# the bazaar reaches it, also while they are offline. They collect the items or coins later with /bazaar orders.
+# The coins or items of an order leave the player when it is placed.
+orders:
+  # Turning this off again stops orders from filling; players can still cancel and collect what they have.
+  enabled: false
+  # Orders one player can have at a time, finished ones with something left to collect included. With
+  # RoyalSkyblock this counts per profile.
+  max-open: 7
+  # The most items in one order, at most 1000000 (71680 = 1120 stacks).
+  max-amount: 71680
+  # Days until an order ends by itself. What is left in it then waits to be collected. 0 = never.
+  expire-days: 7
+  # How often (seconds) prices are compared with the open orders. With several servers on one database, one of
+  # them does this for all.
+  check-seconds: 10
+
 storage:
   # SQLITE (default, one server) or MYSQL. Several servers can share one MySQL database: every trade
   # locks the item's price row, so prices stay the same on all of them. The categories/ files should

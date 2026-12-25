@@ -40,6 +40,8 @@ class BazaarCommandTest {
 
     private final GuiManager gui = mock(GuiManager.class);
     private final ServicesManager services = mock(ServicesManager.class);
+    private final com.mystipixel.royalbazaar.service.OrderService orders =
+            mock(com.mystipixel.royalbazaar.service.OrderService.class);
 
     private BazaarCommand command() {
         Server server = mock(Server.class);
@@ -47,7 +49,7 @@ class BazaarCommandTest {
         when(server.getServicesManager()).thenReturn(services);
         when(plugin.messages()).thenReturn(messages);
         when(messages.get(anyString(), anyString())).thenAnswer(i -> i.getArgument(1));
-        return new BazaarCommand(plugin, gui, market, service,
+        return new BazaarCommand(plugin, gui, market, service, orders,
                 new BazaarMarketService(messages, market, service, gui, null, List::of));
     }
 

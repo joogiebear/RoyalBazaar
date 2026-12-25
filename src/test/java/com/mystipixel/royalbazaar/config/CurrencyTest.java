@@ -39,7 +39,7 @@ class CurrencyTest {
     @Test
     void everyShippedMenuFollowsTheSettingAndNothingElseChanges() {
         File[] menus = new File("src/main/resources/gui").listFiles((dir, name) -> name.endsWith(".yml"));
-        assertEquals(7, menus.length);
+        assertEquals(9, menus.length);
         for (File file : menus) {
             YamlConfiguration menu = YamlConfiguration.loadConfiguration(file);
             YamlConfiguration same = Currency.apply(Currency.DEFAULT, menu);

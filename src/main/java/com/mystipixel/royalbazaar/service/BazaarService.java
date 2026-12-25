@@ -157,6 +157,30 @@ public final class BazaarService {
         return busy.isBusy(player);
     }
 
+    // for orders, which share the player's one trade slot, the gate and the trade event with trades
+
+    boolean enter(UUID player) {
+        return busy.tryEnter(player);
+    }
+
+    void exit(UUID player) {
+        busy.exit(player);
+    }
+
+    /** Whoever refuses has told the player. */
+    boolean mayTrade(Player player, TradeSide side, String itemId) {
+        return gate.allows(player, side, itemId);
+    }
+
+    void tell(Player player, TradeSide side, String itemId, long qty, double total) {
+        try {
+            tradeListener.traded(player, side, itemId, qty, total);
+        } catch (RuntimeException | LinkageError e) {
+            // the trade is done; a listener's mistake must not make it look failed
+            logger.log(Level.WARNING, "Telling other plugins about a bazaar trade failed", e);
+        }
+    }
+
     /** What a player's sell tax is multiplied by, read on the main thread. Set once in onEnable. */
     public void taxModifier(ToDoubleFunction<UUID> modifier) {
         this.taxModifier = modifier;
@@ -1253,12 +1277,7 @@ public final class BazaarService {
             }
         }
         guard.observe(player, side, itemId, qty, total);
-        try {
-            tradeListener.traded(player, side, itemId, qty, total);
-        } catch (RuntimeException | LinkageError e) {
-            // the trade is done; a listener's mistake must not make it look failed
-            logger.log(Level.WARNING, "Telling other plugins about a bazaar trade failed", e);
-        }
+        tell(player, side, itemId, qty, total);
     }
 
     /** Admin set or reset; {@code mid} must already be clamped. Completes on the main thread with the new row, null when it was not saved. */
@@ -1358,7 +1377,7 @@ public final class BazaarService {
     }
 
     // works on clones, never live stacks; null means the quote is stale. taken gets a copy of each part removed
-    private ItemStack[] reserveItems(ItemStack[] original, String itemId, int amount, int firstSlot,
+    ItemStack[] reserveItems(ItemStack[] original, String itemId, int amount, int firstSlot,
                                      List<ItemStack> taken) {
         int remaining = amount;
         ItemStack[] contents = new ItemStack[original.length];

@@ -33,12 +33,16 @@ import com.mystipixel.royalbazaar.market.TradeSide;
 import com.mystipixel.royalbazaar.service.BazaarMarketService;
 import com.mystipixel.royalbazaar.service.BazaarService;
 import com.mystipixel.royalbazaar.service.LevelGate;
+import com.mystipixel.royalbazaar.service.OrderEngine;
+import com.mystipixel.royalbazaar.service.OrderListener;
+import com.mystipixel.royalbazaar.service.OrderService;
 import com.mystipixel.royalbazaar.service.ReturnsListener;
 import com.mystipixel.royalbazaar.service.MarketEngine;
 import com.mystipixel.royalbazaar.service.PriceRefresher;
 import com.mystipixel.royalbazaar.util.ItemNames;
 import com.mystipixel.royalcommon.config.BadYamlException;
 import com.mystipixel.royalcommon.hooks.MayorsModifiers;
+import com.mystipixel.royalcommon.hooks.SkyblockSave;
 import com.mystipixel.royalcommon.storage.DbExecutor;
 import com.mystipixel.royalcommon.storage.MainQueue;
 import com.mystipixel.royalcommon.storage.ServerId;
@@ -103,6 +107,10 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
     private DbExecutor engineDb;
     private PriceRefresher prices;
     private MarketEngine engine;
+    private OrderService orders;
+    private OrderEngine orderEngine;
+    private BukkitTask orderTask;
+    private BukkitTask orderNewsTask;
     private String serverId;
 
     @Override
@@ -209,24 +217,30 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         service.profiles(profiles);
         getServer().getPluginManager().registerEvents(profiles, this);
         profiles.registerIfEnabled(getServer().getPluginManager().getPlugin(SkyblockGate.SKYBLOCK));
+        this.orders = new OrderService(getServer(), service, market, database.orders(), db, vault, eco, guard, config,
+                messages, getLogger(), profiles, profiles, new SkyblockSave(getLogger()), serverId);
+        profiles.orders(orders);
+        this.orderEngine = new OrderEngine(database, getLogger(), rows -> mainQueue.execute(() -> prices.acceptAll(rows)));
+        getServer().getPluginManager().registerEvents(new OrderListener(orders), this);
         service.sacks(new SacksHook(id -> eco.create(id, 1), getLogger()));
         this.menus = new MenuManager(this, config.files(), config::currency);
         itemNames.reload(new File(getDataFolder(), "lang"), getLogger());
-        this.gui = new GuiManager(menus, market, service, eco, itemNames, messages);
+        this.gui = new GuiManager(menus, market, service, orders, eco, itemNames, messages);
 
         this.textInput = new TextInput(this, messages);
         getServer().getPluginManager().registerEvents(textInput, this);
-        AmountPrompt prompt = new AmountPrompt(service, gui, messages, textInput);
-        EffectDispatcher dispatcher = new EffectDispatcher(gui, service, prompt, messages, market, textInput);
+        AmountPrompt prompt = new AmountPrompt(service, orders, market, gui, messages, textInput);
+        EffectDispatcher dispatcher = new EffectDispatcher(gui, service, orders, prompt, messages, market, textInput);
         getServer().getPluginManager().registerEvents(new BazaarGuiListener(gui, dispatcher), this);
         getServer().getPluginManager().registerEvents(new ReturnsListener(service), this);
         // after a reload or a late start, players already online are not joining again
         for (org.bukkit.entity.Player online : getServer().getOnlinePlayers()) {
             service.deliverReturns(online);
+            orders.resumed(online);
         }
 
         BazaarMarketService admin = new BazaarMarketService(messages, market, service, gui, eco, this::reloadEverything);
-        BazaarCommand command = new BazaarCommand(this, gui, market, service, admin);
+        BazaarCommand command = new BazaarCommand(this, gui, market, service, orders, admin);
         command.mayOpen(levelGate::allows);
         if (getCommand("bazaar") != null) {
             getCommand("bazaar").setExecutor(command);
@@ -342,6 +356,12 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         if (service != null) {
             service.close();
         }
+        if (orderEngine != null) {
+            orderEngine.stop();
+        }
+        if (orders != null) {
+            orders.close();
+        }
         if (prices != null) {
             prices.stop();
         }
@@ -382,6 +402,7 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
 
         engine.update(engineSettings());
         engine.start(this, engineDb, serverId);
+        startOrders();
         prices.stop();
         long refresh = config.refreshTicks();
         if (database.isMysql() && refresh > 0) {
@@ -389,7 +410,32 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         }
     }
 
+    // also with orders turned off: what was handed over just before is still followed up, and can be collected
+    private void startOrders() {
+        this.orderTask = getServer().getScheduler().runTaskTimer(this, orders::tick, 20L, 20L);
+        if (!orders.enabled()) {
+            orderEngine.stop();
+            if (orders.problem() != null) {
+                getLogger().warning(orders.problem());
+            }
+            return;
+        }
+        Map<String, OrderEngine.Listing> listings = new HashMap<>();
+        for (MarketItem item : market.all()) {
+            listings.put(item.id(), new OrderEngine.Listing(item.curve(), item.tradeMode()));
+        }
+        orderEngine.start(this, engineDb, serverId, listings, config.orderCheckInterval());
+        long news = config.orderCheckInterval().toSeconds() * 20L;
+        this.orderNewsTask = getServer().getScheduler().runTaskTimer(this, () -> orders.announce(engineDb), news, news);
+    }
+
     private void cancelTasks() {
+        if (orderTask != null) {
+            orderTask.cancel();
+        }
+        if (orderNewsTask != null) {
+            orderNewsTask.cancel();
+        }
         if (tickTask != null) {
             tickTask.cancel();
         }

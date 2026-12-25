@@ -117,7 +117,7 @@ class MessageDefaultsTest {
             YamlConfiguration menu = load("/gui/" + m.group(1));
             assertEquals(menu.getString("title"), unescape(m.group(2)), m.group(1) + " title fallback");
         }
-        assertEquals(7, found, "menus loaded by MenuManager");
+        assertEquals(9, found, "menus loaded by MenuManager");
     }
 
     // runs the placeholder and refusal code so fallbacks built at runtime are covered too
@@ -242,7 +242,8 @@ class MessageDefaultsTest {
         throw new IllegalStateException("unclosed call");
     }
 
-    private static String literal(String expression) {
+    private static String literal(String argument) {
+        String expression = argument.replaceAll("\"\\s*\\+\\s*\"", "");     // a long text over two lines
         if (expression.length() < 2 || !expression.startsWith("\"") || !expression.endsWith("\"")) {
             return null;
         }

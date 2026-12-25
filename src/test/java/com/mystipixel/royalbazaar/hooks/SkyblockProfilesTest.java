@@ -54,12 +54,12 @@ class SkyblockProfilesTest {
     private final PluginManager plugins = mock(PluginManager.class);
     private final Player player = mock(Player.class);
     private final UUID id = UUID.randomUUID();
+    private final Server server = mock(Server.class);
     private SkyblockProfiles profiles;
 
     @BeforeEach
     void setup() {
         Plugin plugin = mock(Plugin.class);
-        Server server = mock(Server.class);
         when(plugin.getServer()).thenReturn(server);
         when(plugin.getLogger()).thenReturn(Logger.getLogger("SkyblockProfilesTest"));
         when(server.getPluginManager()).thenReturn(plugins);
@@ -112,5 +112,46 @@ class SkyblockProfilesTest {
         when(plugins.getPlugin(SkyblockGate.SKYBLOCK)).thenReturn(old);
         profiles.registerIfEnabled(old);
         assertFalse(profiles.used());
+    }
+
+    @Test
+    void withoutRoyalSkyblockTheNoteIsInThePlayersOwnFile() {
+        org.bukkit.persistence.PersistentDataContainer file = mock(org.bukkit.persistence.PersistentDataContainer.class);
+        java.util.concurrent.atomic.AtomicReference<String> stored = new java.util.concurrent.atomic.AtomicReference<>();
+        when(player.getPersistentDataContainer()).thenReturn(file);
+        when(file.getOrDefault(any(), any(), any())).thenAnswer(i -> stored.get() == null ? i.getArgument(2) : stored.get());
+        doAnswer(i -> { stored.set(i.getArgument(2)); return null; }).when(file).set(any(), any(), any());
+        doAnswer(i -> { stored.set(null); return null; }).when(file).remove(any());
+        assertTrue(profiles.supported());
+        assertNull(profiles.read(id), "offline");
+        assertFalse(profiles.write(id, "a"));
+        when(server.getPlayer(id)).thenReturn(player);
+        assertEquals("", profiles.read(id));
+        assertTrue(profiles.write(id, "a,b"));
+        assertEquals("a,b", profiles.read(id));
+        assertTrue(profiles.write(id, ""));
+        assertNull(stored.get());
+
+        when(plugins.getPlugin(SkyblockGate.SKYBLOCK)).thenReturn(mock(Plugin.class));
+        assertFalse(profiles.supported(), "the inventory comes from RoyalSkyblock, so this file proves nothing");
+        assertNull(profiles.read(id));
+    }
+
+    @Test
+    void ordersFollowTheProfileChanges() {
+        com.mystipixel.royalbazaar.service.OrderService orders = mock(com.mystipixel.royalbazaar.service.OrderService.class);
+        profiles.orders(orders);
+        UUID one = UUID.randomUUID();
+        UUID two = UUID.randomUUID();
+        profiles.loaded(new Fired(player, one, two, false));
+        verify(orders).loaded(player);
+        profiles.payout(new Fired(player, one, two, false));
+        verify(orders).moved(id, one, id, two);
+        profiles.claim(new Fired(player, one, two, false));
+        verify(orders).moved(two, one, id, one);
+        when(orders.holds(id)).thenReturn(true);
+        Fired unsaved = new Fired(player, null, null, false);
+        profiles.preSwitch(unsaved);
+        assertTrue(unsaved.cancelled, "an unsaved hand-over holds a switch up");
     }
 }

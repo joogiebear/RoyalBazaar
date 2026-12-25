@@ -21,6 +21,7 @@ Part of a suite with [RoyalBank](https://github.com/RoyalMCPlugins/RoyalBank),
 - [Install](#install)
 - [Commands & permissions](#commands--permissions)
 - [Items and pricing config](#items-and-pricing-config)
+- [Buy and sell orders](#buy-and-sell-orders)
 - [EcoShop anchoring](#ecoshop-anchoring)
 - [Menus](#menus)
 - [Storage](#storage)
@@ -40,6 +41,9 @@ so nothing fills, and the feature is dead on arrival.
 RoyalBazaar instead makes the **server the counterparty**, always, with infinite depth. There is
 always a price to buy at and a price to sell at, whether 200 players are online or 2. The prices
 still move with supply and demand — that's what the engine below is for.
+
+Players can still name their own price, with [buy and sell orders](#buy-and-sell-orders) (off by default). Those
+wait for the bazaar's price and then trade with the server, so they fill with two players online as well.
 
 ---
 
@@ -123,8 +127,13 @@ tab completion and apply on restart.
 | `/bz reload` | **Admin.** Reload config, categories, menus |
 | `/bz admin <set\|reset\|freeze\|unfreeze> <item> [mid]` | **Admin.** Set, reset or freeze an item's price on every server |
 | `/bz history` | Your own trades, newest first |
+| `/bz orders` | Your buy and sell orders: collect or cancel them |
+| `/bz order <buy\|sell> <item> <amount> <price>` | Place an order; the price is for one item |
 | `/bz admin history <player> [page]` | **Admin.** A player's trades, also when they are offline |
 | `/bz admin flow [item]` | **Admin.** Coins the bazaar paid out and took in over the last 24 hours, in all and for the items that created the most, or for one item |
+| `/bz admin orders <player>` | **Admin.** A player's orders, on every profile |
+| `/bz admin order-settle <hand-over> <done\|undo>` | **Admin.** Decide a hand-over a crash left unclear (see [After a crash](#after-a-crash)) |
+| `/bz admin order-give <order> <player>` | **Admin.** Give an order to the profile a player is on now |
 | `/bz admin` | **Admin.** Opens the admin menu another plugin registered (`BazaarMenu`), else shows the usage |
 
 | Node | Default |
@@ -246,8 +255,8 @@ before a `/bazaar reload` that changed the mode. The player gets `trade.reasons.
 `price-unavailable` in menus, `/bazaar price` and PlaceholderAPI, and the product page shows the mode
 (`%rbazaar_trade_mode%`) and draws the turned-off button with its `disabled-item` / `disabled-lore`.
 
-There are no standing orders to worry about when a mode changes: the server is the counterparty and
-every trade fills at once. `/bazaar reload` applies a new mode to the next click and keeps the item's
+Buy and sell orders for a direction that is turned off wait until it is allowed again; players can still cancel
+them and get everything back. `/bazaar reload` applies a new mode to the next click and keeps the item's
 price, volume and freeze.
 
 Selling into a sell-only item still lowers its price and reversion still pulls it back up, so a
@@ -321,6 +330,103 @@ wheat:
 Pinned entries hold their square on the first page. Where the grid sits at all is the mask pattern in
 the menu file, so the whole layout is config.
 
+## Buy and sell orders
+
+"Buy 10,000 wheat at 3 or less": a player names an amount and a price for one item, and the order fills by itself
+once the bazaar's price gets there, also while they are offline. They collect the items or coins later with
+`/bazaar orders`. Turn it on in `config.yml`:
+
+```yaml
+orders:
+  enabled: true
+  max-open: 7          # orders one player can have at a time, finished ones with something to collect included
+  max-amount: 71680    # items in one order, at most 1000000
+  expire-days: 7       # 0 = never; what is left in an ended order waits to be collected
+  check-seconds: 10    # how often prices are compared with the open orders
+```
+
+- **Paid up front.** A buy order takes its coins when it is placed, a sell order its items. Cancelling hands back
+  what has not traded yet. What an order trades for less than the player's price is theirs too.
+- **An order moves the price like any other trade** and never trades past the player's price. It fills a part, waits
+  until the price comes back, and goes on. Orders with the better price go first, then the older ones.
+- **Nobody trades at a price that can't happen.** A price outside the item's floor and ceiling is refused.
+- The sell tax and the plain spread count. A mayor's discount doesn't, because the player may be offline.
+- Frozen items, items taken out of the bazaar and turned-off directions wait. Orders also wait while
+  `orders.enabled` is off, and players can still cancel and collect them.
+- `BazaarTradeEvent`, the `bazaar_buy` / `bazaar_sell` triggers and EconGuard hear of an order's trades when the
+  player collects.
+
+**With RoyalSkyblock**, orders belong to the profile they were placed on, with their coins and items. When a coop
+member leaves, theirs go where the rest of their things go; a deleted profile's orders are deleted with it. This
+needs a RoyalSkyblock version after 2026.52.1. With an older one orders stay off and the console says so.
+
+**On a server that already has RoyalBazaar** nothing changes by itself: orders are off without the setting. To use
+them, add the `orders:` block above to `config.yml`, and the buttons to your menu files. In `gui/bazaar_product.yml`,
+under `slots:`:
+
+```yaml
+  - item: writable_book name:"&aPlace a Buy Order"
+    lore:
+      - "&7Name the most you want to pay."
+      - "&7The order fills once the price"
+      - "&7gets there, also while you are away."
+      - ""
+      - "&eClick to place an order"
+    disabled-item: gray_dye name:"&7Place a Buy Order"
+    disabled-lore:
+      - "&cThis item can't be bought here."
+    row: 3
+    column: 3
+    left-click:
+      - id: rbazaar_order_buy_prompt
+        args:
+          item: "%rbazaar_item%"
+
+  - item: writable_book name:"&ePlace a Sell Order"
+    lore:
+      - "&7Name the least you want to get."
+      - "&7The order fills once the price"
+      - "&7gets there, also while you are away."
+      - ""
+      - "&eClick to place an order"
+    disabled-item: gray_dye name:"&7Place a Sell Order"
+    disabled-lore:
+      - "&cThis item can't be sold here."
+    row: 3
+    column: 7
+    left-click:
+      - id: rbazaar_order_sell_prompt
+        args:
+          item: "%rbazaar_item%"
+```
+
+and in `gui/bazaar_category.yml` (and `gui/bazaar_group.yml` if you like):
+
+```yaml
+  - item: writable_book name:"&6Your Orders"
+    lore:
+      - "&7Your buy and sell orders, and"
+      - "&7what is ready to collect."
+      - ""
+      - "&eClick to view"
+    row: 6
+    column: 6
+    left-click:
+      - id: rbazaar_open_orders
+```
+
+Then run `/bazaar reload`. Buttons for orders are not drawn while orders are off. New messages work without being in
+your `messages.yml`; copy the `orders:` section from the jar to change them.
+
+### After a crash
+
+Coins and items are never just gone: every hand-over between a player and an order is written down first, and settled
+when the player is back after a crash. Items are always settled by themselves. Coins are settled by looking at the
+player's purse. If something else changed the purse in the same moment, that doesn't tell enough: the order is then
+held for staff, and the console says what was going on and which command to use. `/bz admin orders <player>` lists
+such hand-overs too. Look whether the coins moved, then run `/bz admin order-settle <hand-over> done`, or `undo` if
+they did not.
+
 ## EcoShop anchoring
 
 If you run **EcoShop**, you have a problem: two places that price the same item. If both float
@@ -388,7 +494,7 @@ category-rail:
 Which category `/bazaar` opens is `default-category` in `config.yml`; leave it empty and the first
 configured category is used. `/bazaar <category>` opens one by its file name or by a name listed in
 its optional `aliases`, ignoring case; a file name wins over another category's alias. Use one-word
-names other than `reload`, `price`, `sellall`, `history` and `admin`. Tab completion offers the aliases (the id
+names other than `reload`, `price`, `sellall`, `history`, `orders`, `order` and `admin`. Tab completion offers the aliases (the id
 when there are none):
 
 ```yaml
@@ -404,6 +510,8 @@ The menus are:
 | `bazaar_group.yml` | One group's products |
 | `bazaar_product.yml` | A single item: live stats, plus Buy Instantly / Sell Instantly |
 | `bazaar_buy.yml` | Quantity picker — 1, a stack, fill inventory, or a custom amount typed in a dialog |
+| `bazaar_orders.yml` | The player's buy and sell orders |
+| `bazaar_order_confirm.yml` | An order before it is placed |
 
 All in the **EcoMenus dialect** — mask/pattern, `slots:` with `location: {row, column}`,
 inline item specs, `left-click:` effect lists, `%percent%` placeholders.
@@ -436,7 +544,8 @@ content:
 
 **Effect ids:** `rbazaar_open_product` `rbazaar_open_buy` `rbazaar_buy` `rbazaar_sell`
 `rbazaar_sell_all` `rbazaar_sell_all_confirm` `rbazaar_open_history` `rbazaar_search` `rbazaar_buy_prompt` `rbazaar_sell_prompt`
-`rbazaar_buy_amount_prompt` `rbazaar_back` `rbazaar_next_page` `rbazaar_prev_page` `open_menu`
+`rbazaar_buy_amount_prompt` `rbazaar_open_orders` `rbazaar_order_buy_prompt` `rbazaar_order_sell_prompt`
+`rbazaar_order_confirm` `rbazaar_order_collect` `rbazaar_order_cancel` `rbazaar_back` `rbazaar_next_page` `rbazaar_prev_page` `open_menu`
 `close` / `close_inventory` `play_sound` `send_message`
 
 `rbazaar_buy` / `rbazaar_sell` take an `amount:` arg — a number, `all`, or `fill` (buy as many as
@@ -494,7 +603,8 @@ storage:
 
 Tables: `rb_state` (current prices and freezes), `rb_history` (snapshots for graphs / 24h change),
 `rb_stats` (7-day range and 24h baseline worked out from the snapshots), `rb_transactions` (audit log),
-`rb_lease` (which server runs the market clock).
+`rb_lease` (which server runs the market clock), `rb_orders`, `rb_order_items` and `rb_order_moves` (buy and
+sell orders, the items in them, and what is being handed over right now).
 
 ### Several servers, one market
 
@@ -513,6 +623,8 @@ one freeze, one history. A hub and island servers all trade against the same mar
   figures run on whichever server holds the lease; if it stops, another takes over within three ticks.
   The other servers re-read the stored figures every `history-interval-seconds`, so their figures can
   be up to two intervals old.
+- **Orders are shared.** Players can place, cancel and collect on any server. One server at a time compares
+  prices with the orders; if it stops, another takes over.
 - **Freezes are shared.** `/bazaar admin freeze` stops trading of that item on every server.
 - **The economy must be shared too.** The bazaar moves Vault money on the server where the trade
   happens. If each server has its own balances, a player can buy cheap here and spend the money
@@ -591,6 +703,9 @@ Java 21, Maven. Versioning is `year.week.revision` (e.g. `2026.28.0`), matching 
   register later — disabling would kill the plugin purely because of plugin load order.
 
 ### Upgrading
+
+Back up the database first: once this version has opened it, older versions refuse to start on it. Servers that share
+one database are updated together.
 
 The database is upgraded in place on first start: existing prices are kept, and `rb_state` gains
 `frozen` and `version` columns. `engine.flush-interval-seconds` is no longer used (a trade is written

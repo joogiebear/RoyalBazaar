@@ -155,7 +155,7 @@ class BazaarMarketServiceTest {
         when(plugin.messages()).thenReturn(messages);
         when(plugin.getServer()).thenReturn(server);
         when(server.getServicesManager()).thenReturn(services);
-        BazaarCommand command = new BazaarCommand(plugin, gui, market, service, admin);
+        BazaarCommand command = new BazaarCommand(plugin, gui, market, service, mock(OrderService.class), admin);
         Player player = mock(Player.class);
         when(player.hasPermission(BazaarMarketService.PERMISSION)).thenReturn(true);
 

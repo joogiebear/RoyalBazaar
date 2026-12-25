@@ -35,4 +35,10 @@ public final class EconGuardHook {
         econGuard.record(player.getUniqueId(), player.getName(), SOURCE_BAZAAR, incoming ? "sell" : "buy",
                 total, incoming, Double.NaN, null, null, itemId, null);
     }
+
+    /** Coins put into a buy order ({@code order}), given back from one ({@code order-refund}) or paid for a sell order ({@code order-sale}). */
+    public void observeOrder(Player player, String what, String itemId, double coins, boolean incoming) {
+        econGuard.record(player.getUniqueId(), player.getName(), SOURCE_BAZAAR, what,
+                coins, incoming, Double.NaN, null, null, itemId, null);
+    }
 }
