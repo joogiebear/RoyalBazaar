@@ -311,8 +311,7 @@ taken off. With RoyalMayors, a perk on `bazaar_tax` can lower the tax for a play
 
 With RoyalLevels installed, `trading.min-level` in `config.yml` keeps players below that level out: they can't open
 the bazaar or trade in any other way, and are told which level they need. It is 0 (off) by default. Players with
-`royalbazaar.admin` are never kept out. `/bazaar price` and items the bazaar owes a player work at any level. Without RoyalLevels the setting is ignored. An existing `config.yml` doesn't get the line by itself; add it
-under `trading:`.
+`royalbazaar.admin` are never kept out. `/bazaar price` and items the bazaar owes a player work at any level. Without RoyalLevels the setting is ignored.
 
 ### Fixing an item to a slot
 
@@ -362,8 +361,8 @@ orders:
 member leaves, theirs go where the rest of their things go; a deleted profile's orders are deleted with it. This
 needs a RoyalSkyblock version after 2026.52.1. With an older one orders stay off and the console says so.
 
-**On a server that already has RoyalBazaar** nothing changes by itself: orders are off without the setting. To use
-them, add the `orders:` block above to `config.yml`, and the buttons to your menu files. In `gui/bazaar_product.yml`,
+**On a server that already has RoyalBazaar** nothing changes by itself: orders are off until you set
+`orders.enabled: true`. To use them, also add the buttons to your menu files. In `gui/bazaar_product.yml`,
 under `slots:`:
 
 ```yaml
@@ -590,6 +589,13 @@ English item names, so to let players search in their own language, copy Minecra
 (e.g. `fr_fr.json`: in a client's `.minecraft/assets/indexes/<version>.json`, look up
 `minecraft/lang/fr_fr.json` and copy the file under `assets/objects/` that its hash names) into
 `plugins/RoyalBazaar/lang/` and run `/bazaar reload`. Searching `chair` then finds Rotten Flesh.
+
+---
+
+## Updating
+
+New settings are added to `config.yml` at startup after an update, with their comments. Your own lines are not changed,
+and the file from before is kept next to it as `config.yml.bak-<date>`.
 
 ---
 
