@@ -205,15 +205,18 @@ had before; `/bz admin reset <item>` starts it at its base price instead.
 
 The shipped categories link every item to its storage block (and nuggets to their ingot). Category files are never
 changed on a server that already has them, so add the links there yourself: replace the block's `base_price` with
-`linked_to` and `ratio`, then run `/bazaar reload`. These are the shipped ones:
+`linked_to` and `ratio`, then run `/bazaar reload`. These are the shipped ones, in the
+same order on both sides:
 
 | linked to | items (ratio) |
 |---|---|
-| `iron_ingot`, `gold_ingot` | block (9), nugget (0.111111111111) |
-| `raw_iron`, `copper_ingot`, `coal`, `redstone`, `lapis_lazuli`, `emerald`, `diamond`, `netherite_ingot` | block (9) |
+| `iron_ingot` | `iron_block` (9), `iron_nugget` (0.111111111111) |
+| `gold_ingot` | `gold_block` (9), `gold_nugget` (0.111111111111) |
+| `raw_iron`, `copper_ingot`, `coal`, `redstone` | `raw_iron_block`, `copper_block`, `coal_block`, `redstone_block` (9) |
+| `lapis_lazuli`, `emerald`, `diamond`, `netherite_ingot` | `lapis_block`, `emerald_block`, `diamond_block`, `netherite_block` (9) |
 | `wheat`, `slime_ball`, `dried_kelp`, `bone_meal` | `hay_block`, `slime_block`, `dried_kelp_block`, `bone_block` (9) |
 | `melon_slice`, `nether_wart`, `ice` | `melon`, `nether_wart_block`, `packed_ice` (9) |
-| `quartz`, `glowstone_dust`, `clay_ball`, `snowball`, `amethyst_shard` | their block (4) |
+| `quartz`, `glowstone_dust`, `clay_ball`, `snowball`, `amethyst_shard` | `quartz_block`, `glowstone`, `clay`, `snow_block`, `amethyst_block` (4) |
 
 ### Buy-only and sell-only items
 
