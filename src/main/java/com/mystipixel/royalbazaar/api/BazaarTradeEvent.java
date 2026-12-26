@@ -4,6 +4,9 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.Event;
 import org.bukkit.event.HandlerList;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.UUID;
 
 /**
  * Fired on the main thread after a player's Bazaar trade went through: money and items have both moved.
@@ -21,8 +24,14 @@ public final class BazaarTradeEvent extends Event {
     private final String itemId;
     private final long amount;
     private final double total;
+    private final UUID profileId;
 
     public BazaarTradeEvent(Player player, boolean buy, String itemId, long amount, double total) {
+        this(player, buy, itemId, amount, total, null);
+    }
+
+    public BazaarTradeEvent(Player player, boolean buy, String itemId, long amount, double total, @Nullable UUID profileId) {
+        this.profileId = profileId;
         this.player = player;
         this.buy = buy;
         this.itemId = itemId;
@@ -52,6 +61,14 @@ public final class BazaarTradeEvent extends Event {
     /** What the player paid or was paid. */
     public double getTotal() {
         return total;
+    }
+
+    /**
+     * The RoyalSkyblock profile the player traded on, or null on a server without RoyalSkyblock. Someone moved to
+     * another profile during the trade isn't on this one any more: don't reward that other profile for it.
+     */
+    public @Nullable UUID getProfileId() {
+        return profileId;
     }
 
     @Override

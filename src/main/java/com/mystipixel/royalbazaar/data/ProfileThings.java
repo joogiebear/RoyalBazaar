@@ -1,0 +1,116 @@
+package com.mystipixel.royalbazaar.data;
+
+import com.mystipixel.royalcommon.profile.ProfileKey;
+import com.mystipixel.royalcommon.profile.ProfileRows;
+import com.mystipixel.royalcommon.storage.Tx;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.logging.Logger;
+
+/**
+ * Orders, and items and coins kept for a player, as things that belong to a profile. Without RoyalSkyblock their
+ * profile is null. Logged trades are records: they stay when a profile is deleted, since the volumes count them,
+ * and only go along when a coop member leaves with their own things.
+ */
+public final class ProfileThings implements ProfileRows {
+
+    private final BazaarDatabase database;
+    private final Logger logger;
+    // hand-overs this start of the server began: it settles those itself
+    private final String run;
+
+    public ProfileThings(BazaarDatabase database, String run, Logger logger) {
+        this.database = database;
+        this.run = run;
+        this.logger = logger;
+    }
+
+    private static UUID profile(ProfileKey key) {
+        return key.scope() == null ? null : UUID.fromString(key.scope());
+    }
+
+    @Override
+    public List<String> tables() {
+        return List.of("rb_orders", "rb_order_items", "rb_order_moves", "rb_returns");
+    }
+
+    @Override
+    public boolean anyProfileRows(Connection connection) throws SQLException {
+        return !database.profilesWithThings(connection, null, 1).isEmpty();
+    }
+
+    @Override
+    public boolean hasRows(Connection connection, ProfileKey key) throws SQLException {
+        String where = " WHERE player = ? AND " + OrderStore.sameProfile(profile(key));
+        for (String table : List.of("rb_orders", "rb_returns")) {
+            try (PreparedStatement ps = connection.prepareStatement("SELECT 1 FROM " + table + where + " LIMIT 1")) {
+                OrderStore.bindOwner(ps, 1, key.player(), profile(key));
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public List<UUID> playersWithOldRows(Connection connection, int limit) throws SQLException {
+        List<UUID> out = new ArrayList<>();
+        try (PreparedStatement ps = connection.prepareStatement("SELECT player FROM rb_orders WHERE profile IS NULL"
+                + " UNION SELECT player FROM rb_returns WHERE profile IS NULL LIMIT ?")) {
+            ps.setInt(1, limit);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(UUID.fromString(rs.getString(1)));
+                }
+            }
+        }
+        return out;
+    }
+
+    @Override
+    public void move(Tx tx, ProfileKey from, ProfileKey to, Why why) throws SQLException {
+        List<OrderStore.OpenMove> open = OrderStore.transfer(tx, from.player(), profile(from), to.player(), profile(to));
+        reassign(tx, "rb_returns", from, to);
+        if (why == Why.COOP_PAYOUT) {
+            reassign(tx, "rb_transactions", from, to);
+        }
+        for (OrderStore.OpenMove move : open) {
+            if (!move.run().equals(run)) {
+                logger.severe("A crash cut off the hand-over " + move.id() + " of a bazaar order of " + from.player()
+                        + ", and the order has changed profile since, so it can't be told whether it happened. The order"
+                        + " now belongs to " + to.player() + (to.scope() == null ? "" : " on profile " + to.scope())
+                        + ". Compare with what they have, then use /bazaar admin order-settle "
+                        + move.id() + " done, or undo if it did not happen.");
+            }
+        }
+    }
+
+    private static void reassign(Tx tx, String table, ProfileKey from, ProfileKey to) throws SQLException {
+        try (PreparedStatement ps = tx.connection().prepareStatement("UPDATE " + table
+                + " SET player = ?, profile = ? WHERE player = ? AND " + OrderStore.sameProfile(profile(from)))) {
+            ps.setString(1, to.player().toString());
+            OrderStore.setProfile(ps, 2, profile(to));
+            OrderStore.bindOwner(ps, 3, from.player(), profile(from));
+            ps.executeUpdate();
+        }
+    }
+
+    @Override
+    public void delete(Tx tx, ProfileKey key) throws SQLException {
+        OrderStore.deleteAll(tx, key.player(), profile(key));
+        try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM rb_returns WHERE player = ? AND "
+                + OrderStore.sameProfile(profile(key)))) {
+            OrderStore.bindOwner(ps, 1, key.player(), profile(key));
+            ps.executeUpdate();
+        }
+    }
+}

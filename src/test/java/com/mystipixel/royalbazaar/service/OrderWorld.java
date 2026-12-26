@@ -470,6 +470,24 @@ final class OrderWorld {
         orders.loaded(player);
     }
 
+    /** The player left a coop: what they had on it goes to the profile they are on now, as ProfileScope does it. */
+    void payOut(UUID from, UUID to) {
+        orders.changingHands(id, from);
+        var things = new com.mystipixel.royalbazaar.data.ProfileThings(database, orders.run(), LOG);
+        dbWork.add(() -> {
+            try {
+                database.transactions().inTransaction(tx -> {
+                    things.move(tx, com.mystipixel.royalcommon.profile.ProfileKey.of(id, from),
+                            com.mystipixel.royalcommon.profile.ProfileKey.of(id, to),
+                            com.mystipixel.royalcommon.profile.ProfileRows.Why.COOP_PAYOUT);
+                    return null;
+                });
+            } catch (SQLException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+    }
+
     static boolean step(Deque<Runnable> work) {
         Runnable next = work.poll();
         if (next != null) {

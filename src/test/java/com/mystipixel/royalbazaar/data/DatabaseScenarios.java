@@ -1,6 +1,8 @@
 package com.mystipixel.royalbazaar.data;
 
 import com.mystipixel.royalbazaar.data.BazaarDatabase.TradeOutcome;
+import com.mystipixel.royalcommon.profile.ProfileKey;
+import com.mystipixel.royalcommon.profile.ProfileRows;
 import com.mystipixel.royalbazaar.market.Curve;
 import com.mystipixel.royalbazaar.market.PricingEngine;
 import com.mystipixel.royalbazaar.market.StateRow;
@@ -106,17 +108,85 @@ abstract class DatabaseScenarios {
         UUID heir = UUID.randomUUID();
         a.addReturns(seller, List.of(new BazaarDatabase.PendingReturn("minecraft:wheat", new byte[]{1}, mine),
                 new BazaarDatabase.PendingReturn("minecraft:coal", new byte[]{2}, null)));
-        assertEquals(List.of("minecraft:coal"), ids(b.takeReturns(seller, other, stack -> { })),
-                "only what was kept before profiles were recorded");
+        assertEquals(List.of(), ids(b.takeReturns(seller, other, stack -> { })));
+        assertEquals(List.of("minecraft:coal"), ids(b.takeReturns(seller, null, stack -> { })), "only what has no profile");
         List<BazaarDatabase.PendingReturn> back = b.takeReturns(seller, mine, stack -> { });
         assertEquals(List.of("minecraft:wheat"), ids(back));
         assertEquals(mine, back.getFirst().profile());
 
-        a.addReturns(seller, back);
-        assertEquals(1, a.moveReturns(seller, mine, heir, other));
-        assertEquals(0, a.moveReturns(seller, mine, heir, other), "safe to repeat");
+        a.addReturns(seller, List.of(back.getFirst(), BazaarDatabase.PendingReturn.ofCoins("minecraft:wheat", 12.5, mine)));
+        move(ProfileKey.of(seller, mine), ProfileKey.of(heir, other), ProfileRows.Why.COOP_CLAIM);
+        move(ProfileKey.of(seller, mine), ProfileKey.of(heir, other), ProfileRows.Why.COOP_CLAIM);
         assertEquals(List.of(), ids(b.takeReturns(seller, mine, stack -> { })));
-        assertEquals(List.of("minecraft:wheat"), ids(b.takeReturns(heir, null, stack -> { })), "null takes every profile's");
+        List<BazaarDatabase.PendingReturn> moved = b.takeReturns(heir, other, stack -> { });
+        assertEquals(List.of("minecraft:wheat", "minecraft:wheat"), ids(moved));
+        assertEquals(12.5, moved.get(1).coins(), 1e-9);
+    }
+
+    private static final ProfileThings NOBODYS = new ProfileThings(null, "run", java.util.logging.Logger.getLogger("test"));
+
+    private void move(ProfileKey from, ProfileKey to, ProfileRows.Why why) throws SQLException {
+        a.transactions().inTransaction(tx -> {
+            NOBODYS.move(tx, from, to, why);
+            return null;
+        });
+    }
+
+    private void delete(UUID player, UUID profile) throws SQLException {
+        a.transactions().inTransaction(tx -> {
+            NOBODYS.delete(tx, ProfileKey.of(player, profile));
+            return null;
+        });
+    }
+
+    @Test
+    void whatHasNoProfileMovesToOneAndBack() throws SQLException {
+        UUID player = UUID.randomUUID();
+        UUID profile = UUID.randomUUID();
+        ProfileKey none = new ProfileKey(player, null);
+        ProfileKey own = ProfileKey.of(player, profile);
+        ProfileThings things = new ProfileThings(a, "run", java.util.logging.Logger.getLogger("test"));
+        try (Connection c = a.dataSource().getConnection()) {
+            assertFalse(things.anyProfileRows(c));
+            assertFalse(things.hasRows(c, none));
+        }
+        long id = buyOrder(player, null, "m1", 11, 5);
+        a.addReturns(player, List.of(new BazaarDatabase.PendingReturn("minecraft:coal", new byte[]{2}, null)));
+        try (Connection c = a.dataSource().getConnection()) {
+            assertFalse(things.anyProfileRows(c));
+            assertTrue(things.hasRows(c, none));
+            assertFalse(things.hasRows(c, own));
+            assertEquals(List.of(player), things.playersWithOldRows(c, 10));
+        }
+        move(none, own, ProfileRows.Why.OLD_DATA);
+        assertEquals(profile, a.orders().order(id).profile());
+        assertEquals(List.of(profile), a.profilesWithThings(player));
+        try (Connection c = a.dataSource().getConnection()) {
+            assertTrue(things.anyProfileRows(c));
+            assertFalse(things.hasRows(c, none));
+            assertTrue(things.hasRows(c, own));
+            assertEquals(List.of(), things.playersWithOldRows(c, 10));
+        }
+        move(own, none, ProfileRows.Why.HAND_BACK);
+        assertNull(a.orders().order(id).profile());
+        assertEquals(List.of("minecraft:coal"), ids(a.takeReturns(player, null, stack -> { })));
+    }
+
+    @Test
+    void tradesAreListedForTheProfileTheyWereMadeOn() throws SQLException {
+        UUID player = UUID.randomUUID();
+        UUID coop = UUID.randomUUID();
+        UUID own = UUID.randomUUID();
+        a.trade(WHEAT, TradeSide.BUY, 1, row(a, WHEAT).mid(), player, null, 10);
+        a.trade(WHEAT, TradeSide.BUY, 2, row(a, WHEAT).mid(), player, coop, 20);
+        a.trade(WHEAT, TradeSide.BUY, 3, row(a, WHEAT).mid(), player, own, 30);
+        assertEquals(3, a.history(player, null, 10, 0).size(), "staff see all");
+        assertEquals(List.of(3L, 1L), a.history(player, own, 10, 0).stream().map(BazaarDatabase.LoggedTrade::quantity).toList(),
+                "and those from before profiles were logged");
+        move(ProfileKey.of(player, coop), ProfileKey.of(player, own), ProfileRows.Why.COOP_PAYOUT);
+        assertEquals(3, a.history(player, own, 10, 0).size());
+        delete(player, own);
+        assertEquals(3, a.history(player, null, 10, 0).size(), "the volumes still count them");
     }
 
     private static List<String> ids(List<BazaarDatabase.PendingReturn> stacks) {
@@ -132,11 +202,11 @@ abstract class DatabaseScenarios {
 
     @Test
     void aTradeOnOneServerIsTheStartingPointForTheNext() throws SQLException {
-        TradeOutcome first = a.trade(WHEAT, TradeSide.BUY, 64, 10, PLAYER, 700);
+        TradeOutcome first = a.trade(WHEAT, TradeSide.BUY, 64, 10, PLAYER, null, 700);
         assertTrue(first.ok());
         assertEquals(PricingEngine.midAfterBuy(WHEAT, 10, 64), first.row().mid(), 1e-9);
         assertEquals(1, first.row().version());
-        TradeOutcome second = b.trade(WHEAT, TradeSide.SELL, 64, first.row().mid(), PLAYER, 600);
+        TradeOutcome second = b.trade(WHEAT, TradeSide.SELL, 64, first.row().mid(), PLAYER, null, 600);
         assertTrue(second.ok());
         assertEquals(10, second.row().mid(), 1e-9, "buying then selling the same amount lands back at the start");
         assertEquals(2, row(a, WHEAT).version());
@@ -148,7 +218,7 @@ abstract class DatabaseScenarios {
     @Test
     void aQuoteThePriceHasMovedPastIsRefusedAndNothingIsWritten() throws SQLException {
         a.setMid(WHEAT.id(), 12);
-        TradeOutcome refused = b.trade(WHEAT, TradeSide.BUY, 1, 10, PLAYER, 10);
+        TradeOutcome refused = b.trade(WHEAT, TradeSide.BUY, 1, 10, PLAYER, null, 10);
         assertEquals(TradeOutcome.Status.PRICE_MOVED, refused.status());
         assertEquals(12, refused.row().mid(), 1e-9, "the refusal carries the fresh price");
         assertEquals(0, count(a, "rb_transactions"));
@@ -158,31 +228,31 @@ abstract class DatabaseScenarios {
     @Test
     void aQuoteWithinHalfTheSpreadStillTrades() throws SQLException {
         a.setMid(WHEAT.id(), 10.2);           // 2% away, half the spread is 2.5%
-        assertTrue(b.trade(WHEAT, TradeSide.BUY, 1, 10, PLAYER, 10).ok());
+        assertTrue(b.trade(WHEAT, TradeSide.BUY, 1, 10, PLAYER, null, 10).ok());
     }
 
     @Test
     void aFreezeOnOneServerStopsTradesOnTheOther() throws SQLException {
         StateRow frozen = a.setFrozen(WHEAT.id(), true);
         assertTrue(frozen.frozen());
-        TradeOutcome refused = b.trade(WHEAT, TradeSide.SELL, 1, 10, PLAYER, 10);
+        TradeOutcome refused = b.trade(WHEAT, TradeSide.SELL, 1, 10, PLAYER, null, 10);
         assertEquals(TradeOutcome.Status.FROZEN, refused.status());
         assertTrue(row(b, WHEAT).frozen());
         a.setMid(WHEAT.id(), 40);
         assertTrue(a.revert(List.of(WHEAT)).isEmpty(), "a frozen price holds still");
         b.setFrozen(WHEAT.id(), false);
-        assertTrue(a.trade(WHEAT, TradeSide.SELL, 1, 40, PLAYER, 40).ok());
+        assertTrue(a.trade(WHEAT, TradeSide.SELL, 1, 40, PLAYER, null, 40).ok());
     }
 
     @Test
     void anUnknownItemIsReportedMissing() throws SQLException {
         Curve unknown = new Curve("minecraft:dirt", 1, 0.05, 1000, 0.02, 0.1, 10);
-        assertEquals(TradeOutcome.Status.MISSING, a.trade(unknown, TradeSide.BUY, 1, 1, PLAYER, 1).status());
+        assertEquals(TradeOutcome.Status.MISSING, a.trade(unknown, TradeSide.BUY, 1, 1, PLAYER, null, 1).status());
     }
 
     @Test
     void undoPutsThePriceBackAndDropsTheLogRow() throws SQLException {
-        TradeOutcome trade = a.trade(WHEAT, TradeSide.SELL, 500, 10, PLAYER, 3000);
+        TradeOutcome trade = a.trade(WHEAT, TradeSide.SELL, 500, 10, PLAYER, null, 3000);
         StateRow back = b.undo(WHEAT, TradeSide.SELL, 500, trade.logId());
         assertEquals(10, back.mid(), 1e-9);
         assertEquals(2, back.version());
@@ -225,7 +295,7 @@ abstract class DatabaseScenarios {
 
     @Test
     void pruningAlsoTrimsTheTradeLog() throws SQLException {
-        a.trade(WHEAT, TradeSide.BUY, 1, 10, PLAYER, 10);
+        a.trade(WHEAT, TradeSide.BUY, 1, 10, PLAYER, null, 10);
         a.prune(1, () -> false);
         assertEquals(1, count(a, "rb_transactions"), "kept while inside retention");
         a.prune(System.currentTimeMillis() + 1, () -> true);
@@ -280,7 +350,7 @@ abstract class DatabaseScenarios {
                     int ok = 0;
                     for (int i = 0; i < perServer; i++) {
                         double quoted = row(server, LOOSE).mid();
-                        if (server.trade(LOOSE, TradeSide.BUY, 1, quoted, PLAYER, quoted).ok()) {
+                        if (server.trade(LOOSE, TradeSide.BUY, 1, quoted, PLAYER, null, quoted).ok()) {
                             ok++;
                         }
                     }
@@ -354,9 +424,9 @@ abstract class DatabaseScenarios {
     @Test
     void theMoneyFlowAddsUpBothSidesOverEveryServer() throws SQLException {
         long before = System.currentTimeMillis();
-        a.trade(WHEAT, TradeSide.SELL, 20, 10, PLAYER, 190);
-        b.trade(WHEAT, TradeSide.BUY, 5, row(b, WHEAT).mid(), PLAYER, 50);
-        a.trade(LOOSE, TradeSide.BUY, 1, 10, PLAYER, 15);
+        a.trade(WHEAT, TradeSide.SELL, 20, 10, PLAYER, null, 190);
+        b.trade(WHEAT, TradeSide.BUY, 5, row(b, WHEAT).mid(), PLAYER, null, 50);
+        a.trade(LOOSE, TradeSide.BUY, 1, 10, PLAYER, null, 15);
         Map<String, BazaarDatabase.Flow> flow = a.flowSince(before);
         assertEquals(new BazaarDatabase.Flow(5, 50, 20, 190), flow.get(WHEAT.id()));
         assertEquals(140, flow.get(WHEAT.id()).net());
@@ -368,7 +438,7 @@ abstract class DatabaseScenarios {
     void tradesOfALinkedItemMoveTheSharedPriceAndAreLoggedUnderTheirOwnName() throws SQLException {
         Curve bale = new Curve("minecraft:hay_block", 90, 0.05, WHEAT.elasticity() / 9, 0.02, 9, 900, 0,
                 new Curve.Link(WHEAT.id(), 9));
-        TradeOutcome sold = a.trade(bale, TradeSide.SELL, 2, 90, PLAYER, 170);
+        TradeOutcome sold = a.trade(bale, TradeSide.SELL, 2, 90, PLAYER, null, 170);
         assertTrue(sold.ok());
         assertEquals(WHEAT.id(), sold.row().id());
         assertEquals(PricingEngine.midAfterSell(WHEAT, 10, 18), row(b, WHEAT).mid(), 1e-9);
@@ -376,21 +446,21 @@ abstract class DatabaseScenarios {
 
         a.undo(bale, TradeSide.SELL, 2, sold.logId());
         assertEquals(10, row(b, WHEAT).mid(), 1e-9);
-        assertEquals(TradeOutcome.Status.PRICE_MOVED, a.trade(bale, TradeSide.BUY, 1, 10, PLAYER, 10).status(),
+        assertEquals(TradeOutcome.Status.PRICE_MOVED, a.trade(bale, TradeSide.BUY, 1, 10, PLAYER, null, 10).status(),
                 "a quote in wheat prices is not a quote for bales");
     }
 
     @Test
     void aPlayersTradesComeNewestFirstAndInPages() throws SQLException {
-        a.trade(WHEAT, TradeSide.BUY, 1, 10, PLAYER, 11);
-        b.trade(LOOSE, TradeSide.SELL, 2, 10, PLAYER, 12);
-        a.trade(WHEAT, TradeSide.BUY, 9, row(a, WHEAT).mid(), UUID.randomUUID(), 99);
-        List<BazaarDatabase.LoggedTrade> trades = a.history(PLAYER, 10, 0);
+        a.trade(WHEAT, TradeSide.BUY, 1, 10, PLAYER, null, 11);
+        b.trade(LOOSE, TradeSide.SELL, 2, 10, PLAYER, null, 12);
+        a.trade(WHEAT, TradeSide.BUY, 9, row(a, WHEAT).mid(), UUID.randomUUID(), null, 99);
+        List<BazaarDatabase.LoggedTrade> trades = a.history(PLAYER, null, 10, 0);
         assertEquals(List.of(LOOSE.id(), WHEAT.id()), trades.stream().map(BazaarDatabase.LoggedTrade::itemId).toList());
         assertEquals(TradeSide.SELL, trades.getFirst().side());
         assertEquals(12, trades.getFirst().total());
-        assertEquals(List.of(trades.get(1)), a.history(PLAYER, 10, 1));
-        assertEquals(1, a.history(PLAYER, 1, 0).size());
+        assertEquals(List.of(trades.get(1)), a.history(PLAYER, null, 10, 1));
+        assertEquals(1, a.history(PLAYER, null, 1, 0).size());
     }
 
     @Test
@@ -529,7 +599,7 @@ abstract class DatabaseScenarios {
         assertTrue(other > 0);
         a.orders().fill(WHEAT, List.of(id), List.of());
         assertFalse(a.orders().move("m2").tradedSince());
-        assertTrue(a.trade(WHEAT, TradeSide.BUY, 1, row(a, WHEAT).mid(), player, 100).ok());
+        assertTrue(a.trade(WHEAT, TradeSide.BUY, 1, row(a, WHEAT).mid(), player, null, 100).ok());
         assertTrue(a.orders().move("m2").tradedSince());
     }
 
@@ -542,17 +612,19 @@ abstract class DatabaseScenarios {
         long moved = buyOrder(leaver, coop, "m1", 11, 5);
         long stays = buyOrder(owner, coop, "m2", 11, 5);
         a.orders().collect(moved, leaver, coop, move("m9", 0, 0));
-        assertEquals(List.of("m9"), a.orders().transfer(leaver, coop, leaver, own), "nobody can tell any more");
+        move(ProfileKey.of(leaver, coop), ProfileKey.of(leaver, own), ProfileRows.Why.COOP_PAYOUT);
         assertEquals(own, a.orders().order(moved).profile());
         assertTrue(a.orders().move("m9").held());
         assertFalse(a.orders().give(moved, owner, coop), "a hand-over of it is open");
         assertTrue(a.orders().settle("m9", true, true, 0.01));
 
         long kept = buyOrder(leaver, coop, "m3", 11, 5);
-        assertEquals(1, a.orders().deleteMember(coop, owner));
+        a.addReturns(owner, List.of(new BazaarDatabase.PendingReturn("minecraft:coal", new byte[]{2}, coop)));
+        delete(owner, coop);
+        assertEquals(List.of(), a.takeReturns(owner, coop, stack -> { }));
         assertNull(a.orders().order(stays));
         assertNotNull(a.orders().order(kept));
-        assertEquals(1, a.orders().deleteMember(coop, leaver));
+        delete(leaver, coop);
         assertNull(a.orders().order(kept));
         assertTrue(a.orders().give(moved, owner, null));
         assertEquals(owner, a.orders().order(moved).player());
@@ -579,6 +651,8 @@ abstract class DatabaseScenarios {
         for (int i = 0; i < 6; i++) {
             buys.add(buyOrder(player, null, "b" + i, 40, 60));
         }
+        // the cancels could otherwise all come before the first fill
+        a.orders().fill(WHEAT, buys.subList(0, 1), List.of());
         ExecutorService pool = Executors.newFixedThreadPool(4);
         try {
             CountDownLatch go = new CountDownLatch(1);

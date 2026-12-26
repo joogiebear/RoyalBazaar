@@ -25,6 +25,7 @@ Part of a suite with [RoyalBank](https://github.com/RoyalMCPlugins/RoyalBank),
 - [EcoShop anchoring](#ecoshop-anchoring)
 - [Menus](#menus)
 - [Storage](#storage)
+- [With RoyalSkyblock](#with-royalskyblock)
 - [Integrations](#integrations)
 - [Building](#building)
 - [Gotchas](#gotchas)
@@ -133,7 +134,10 @@ tab completion and apply on restart.
 | `/bz admin flow [item]` | **Admin.** Coins the bazaar paid out and took in over the last 24 hours, in all and for the items that created the most, or for one item |
 | `/bz admin orders <player>` | **Admin.** A player's orders, on every profile |
 | `/bz admin order-settle <hand-over> <done\|undo>` | **Admin.** Decide a hand-over a crash left unclear (see [After a crash](#after-a-crash)) |
-| `/bz admin order-give <order> <player>` | **Admin.** Give an order to the profile a player is on now |
+| `/bz admin order-give <order> <player>` | **Admin.** Give an order to the profile a player is on now, unless that is Ironman |
+| `/bz admin old-data [player]` | **Admin.** Who still has orders or items from before RoyalSkyblock was added; with a name, move theirs to a profile |
+| `/bz admin skyblock-removed [confirm]` | **Admin.** Say that RoyalSkyblock was removed for good (see [With RoyalSkyblock](#with-royalskyblock)) |
+| `/bz admin hand-back <player> [profile]` | **Admin.** After that: give a player what they had on a profile; without a profile, list them |
 | `/bz admin` | **Admin.** Opens the admin menu another plugin registered (`BazaarMenu`), else shows the usage |
 
 | Node | Default |
@@ -358,8 +362,8 @@ orders:
   player collects.
 
 **With RoyalSkyblock**, orders belong to the profile they were placed on, with their coins and items. When a coop
-member leaves, theirs go where the rest of their things go; a deleted profile's orders are deleted with it. This
-needs a RoyalSkyblock version after 2026.52.1. With an older one orders stay off and the console says so.
+member leaves, theirs go where the rest of their things go; a deleted profile's orders are deleted with it. See
+[With RoyalSkyblock](#with-royalskyblock).
 
 **On a server that already has RoyalBazaar** nothing changes by itself: orders are off until you set
 `orders.enabled: true`. To use them, also add the buttons to your menu files. In `gui/bazaar_product.yml`,
@@ -651,6 +655,31 @@ engine:
 
 ---
 
+## With RoyalSkyblock
+
+Without RoyalSkyblock every player has one set of orders, and there is nothing to set up. With it, everything goes by
+the profile a player is on. That also needs no setting, only RoyalSkyblock 2026.52.2 or newer.
+
+- Orders, their items and coins, and `/bz history` are those of the active profile. Trades from before the update show on
+  every profile until the trade log drops them. `/bz admin history` and `/bz admin orders` show all profiles.
+- What a player trades is paid to and taken from the profile they started on. If they have left it by the time the
+  trade is done, the items or coins wait and are handed over when they are back on it.
+- Changing profile waits a moment while a trade is going through, and closes the bazaar's menus and text prompts.
+- A coop member who leaves takes their orders along; what belongs to a deleted profile is deleted with it.
+- **While RoyalSkyblock is switched off, missing or too old, the bazaar is closed.** Nobody can tell then which profile a
+  player is on. The console says what is wrong.
+
+**Adding RoyalSkyblock to a running server.** Orders and kept items from before go to the oldest profile each player owns
+that isn't Ironman, when they next join. A player with nothing but Ironman profiles keeps them waiting until they make
+another one. `/bz admin old-data` lists who still has some. A copy of the database (SQLite) or of the changed tables
+(MySQL) is made before the first move.
+
+**Removing RoyalSkyblock for good.** The bazaar stays closed until you confirm it with
+`/bz admin skyblock-removed confirm` and restart. This counts for all Royal plugins of the server. What players had on
+profiles stays stored and hidden; `/bz admin hand-back <player> <profile>` gives it back.
+
+---
+
 ## Integrations
 
 - **eco** — items are eco lookup ids (`ecoitems:enchanted_cobblestone`). eco resolves *and matches*
@@ -674,7 +703,8 @@ engine:
   `command-aliases` labels now report `bazaar` as an alias, so those see `/shop` as `/bazaar` too.
 - **Quests, skills and other plugins** — with libreforge (any Auxilor plugin) there are two triggers,
   `bazaar_buy` and `bazaar_sell`: `text` is the item id, `value` the amount, `alt_value` the coins and
-  `item` the item. Other plugins can listen to `BazaarTradeEvent`, or cancel `BazaarPreTradeEvent`.
+  `item` the item. Other plugins can listen to `BazaarTradeEvent`, or cancel `BazaarPreTradeEvent`. With RoyalSkyblock,
+  `BazaarTradeEvent#getProfileId` is the profile the player traded on; the triggers only fire while they are on it.
 - **PlaceholderAPI** — `%royalbazaar_buy_<itemId>%`, `%royalbazaar_sell_<itemId>%`,
   `%royalbazaar_mid_<itemId>%` in the economy's own format, and `%royalbazaar_buyprice_<itemId>%`,
   `%royalbazaar_sellprice_<itemId>%`, `%royalbazaar_midprice_<itemId>%` as the plain number the menus show

@@ -26,7 +26,7 @@ no-categories: "&cThe bazaar has no categories configured."
 unknown-category: "&cUnknown category: {category}"
 
 # /bazaar admin. {old} and {new} are mid prices.
-admin-usage: "&cUsage: /bazaar admin <set|freeze|unfreeze|reset|flow|history|orders|order-settle|order-give> <item|player> [mid|page]"
+admin-usage: "&cUsage: /bazaar admin <set|freeze|unfreeze|reset|flow|history|orders|order-settle|order-give|old-data|skyblock-removed|hand-back> <item|player> [mid|page|profile]"
 admin-set-usage: "&cUsage: /bazaar admin set <item> <mid>"
 admin-mid-positive: "&cThe mid must be a positive number."
 admin-set: "&aSet &f{item}&a mid: &e{old} &7-> &e{new}"
@@ -50,6 +50,8 @@ trade:
   # on join (or back on the profile they came from), for items a refused sale could not hand back because the
   # seller had left
   returned-while-away: "&aYou got back &f{amount} &aitem(s) from a bazaar sale that didn't go through."
+  # the same for coins: the price of a purchase that didn't go through, or the pay for a sale that did
+  paid-while-away: "&aYou got &e${amount} &afrom a bazaar trade that finished without you."
   # {reason} in trade.failed: why a trade was refused
   reasons:
     # the trade goes against the item's trade_mode
@@ -82,6 +84,10 @@ trade:
     # another server traded the item between your quote and your trade
     price-moved: "The price just changed. Check it and try again."
     closed: "The bazaar is closing. Please try again shortly."
+    # only on a server with RoyalSkyblock: the player's profile isn't loaded yet
+    profile-loading: "Your profile is still loading. Try again in a moment."
+    # RoyalSkyblock is off, too old or missing, so nobody can tell which profile a player is on
+    profiles-closed: "The bazaar is closed right now. Please tell the server staff."
     none-to-sell: "You have none to sell."
     inventory-changed: "Your inventory changed. Please try again."
     generic: "Trade failed."
@@ -186,6 +192,29 @@ orders:
     other-server: "&c{id} belongs to the server {server}, which settles it when the player is back there. Only if that server is gone, add confirm to the command."
     given: "&aOrder {id} now belongs to {player}."
     not-given: "&cOrder {id} was not moved: it doesn't exist, or it is still being handed over."
+    # their profile is still loading, or an Ironman one
+    no-profile: "&c{player} is not on a profile that can get orders right now."
+
+# Only used once RoyalSkyblock was added to the server, or removed from it.
+profiles:
+  old-data-waits: "&eYou still have bazaar orders or items from before profiles. You get them once you have a profile of your own that isn't Ironman."
+  old-data-moved: "&eYour bazaar orders and items from before profiles are on your oldest profile."
+  # /bazaar admin old-data, skyblock-removed and hand-back
+  old-data-none: "&7Nobody has bazaar orders or items from before RoyalSkyblock."
+  old-data-list: "&eWith bazaar orders or items from before RoyalSkyblock: &f{players}&e. Move them with /bazaar admin old-data <player>."
+  removed-explain: "&eOnly if RoyalSkyblock was removed for good: with /bazaar admin skyblock-removed confirm and a restart, players trade without profiles, in every Royal plugin. What was on profiles stays stored; give it back with /bazaar admin hand-back."
+  removed-confirmed: "&aNoted. Restart the server to trade without profiles."
+  removed-still-here: "&cRoyalSkyblock is still on this server."
+  hand-back-usage: "&cUsage: /bazaar admin hand-back <player> [profile]"
+  hand-back-list: "&e{player} has bazaar orders or items on these profiles: &f{profiles}"
+  outcome:
+    moved: "&aMoved the bazaar orders and items of {player}."
+    nothing: "&7{player} has nothing there to move."
+    no-profile: "&c{player} owns no profile that can get them. They never go onto an Ironman profile."
+    busy: "&cSomething of {player} is being saved. Try again in a moment."
+    elsewhere: "&c{player} is on another server right now."
+    not-now: "&cNot possible now: old-data needs RoyalSkyblock to run, and hand-back needs it to be removed for good."
+    failed: "&cThat did not work. The console says why."
 
 # %rbazaar_trade_mode% in the menus, one per trade_mode
 trade-mode:

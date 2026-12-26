@@ -171,6 +171,14 @@ public final class TextInput implements Listener {
         }
     }
 
+    /** Closes a prompt as if the player had cancelled it. */
+    public void cancel(Player player) {
+        if (isWaiting(player)) {
+            host.close(player);
+            dismiss(player.getUniqueId());
+        }
+    }
+
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
         dismiss(event.getPlayer().getUniqueId());
@@ -178,11 +186,7 @@ public final class TextInput implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onDeath(PlayerDeathEvent event) {
-        Player player = event.getEntity();
-        if (isWaiting(player)) {
-            host.close(player);
-            dismiss(player.getUniqueId());
-        }
+        cancel(event.getEntity());
     }
 
     // an inventory replaces the dialog on the client, so its buttons can no longer be pressed

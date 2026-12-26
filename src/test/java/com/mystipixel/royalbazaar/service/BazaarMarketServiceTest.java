@@ -155,7 +155,8 @@ class BazaarMarketServiceTest {
         when(plugin.messages()).thenReturn(messages);
         when(plugin.getServer()).thenReturn(server);
         when(server.getServicesManager()).thenReturn(services);
-        BazaarCommand command = new BazaarCommand(plugin, gui, market, service, mock(OrderService.class), admin);
+        BazaarCommand command = new BazaarCommand(plugin, gui, market, service, mock(OrderService.class), admin,
+                mock(com.mystipixel.royalbazaar.command.ProfileCommands.class));
         Player player = mock(Player.class);
         when(player.hasPermission(BazaarMarketService.PERMISSION)).thenReturn(true);
 

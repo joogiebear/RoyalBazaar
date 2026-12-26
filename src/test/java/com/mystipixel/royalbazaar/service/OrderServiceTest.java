@@ -72,7 +72,7 @@ class OrderServiceTest {
         assertTrue(done(world.orders.collect(world.player, only().id())));
         assertEquals(150, world.held());
         assertEquals(1000 - cost, world.home().coins, 0.02);
-        verify(world.heard).traded(eq(world.player), eq(TradeSide.BUY), eq(OrderWorld.WHEAT), eq(50L), doubleThat(c -> Math.abs(c - cost) < 1e-6));
+        verify(world.heard).traded(eq(world.player), any(), eq(TradeSide.BUY), eq(OrderWorld.WHEAT), eq(50L), doubleThat(c -> Math.abs(c - cost) < 1e-6));
         world.pass(4);
         assertEquals(List.of(), world.stored());
         assertEquals("", world.home().note);
@@ -262,18 +262,7 @@ class OrderServiceTest {
         assertEquals(List.of(), shown.join());
         // they leave the coop, and what was theirs goes to the profile they are on now
         world.homes.remove(first);
-        Thread helper = Thread.ofVirtual().start(() -> {
-            for (int i = 0; i < 200 && world.dbWork.isEmpty(); i++) {
-                try {
-                    Thread.sleep(5);
-                } catch (InterruptedException e) {
-                    return;
-                }
-            }
-            OrderWorld.step(world.dbWork);
-        });
-        world.orders.moved(world.id, first, world.id, second);
-        helper.join();
+        world.payOut(first, second);
         world.drain();
         assertEquals(second, only().profile());
         assertTrue(done(world.orders.cancel(world.player, id)));
