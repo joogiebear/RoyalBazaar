@@ -1,13 +1,17 @@
-# Sale payment failures
+# Payment failures
 
-A sale reserves the exact inventory quantity before calling Vault. If the provider explicitly rejects the deposit (`transactionSuccess() == false`), RoyalBazaar returns the original stacks, reports an error, and does not advance market price, volume, or successful-trade audit records. Original metadata is retained; items are not regenerated from a configured ID. A rejected sell-all entry is not counted as sold. A later attempt can proceed normally once the provider accepts payments.
+A trade is agreed with the database first, which moves the price, logs the trade and keeps it on record. Money and items then change hands on the main thread in one tick, and the record goes once both are saved.
+
+If the economy provider explicitly refuses the payment (`transactionSuccess() == false`), the trade is taken back out of the market: the price moves back and the log entry goes. For a sale, RoyalBazaar returns the original stacks. Original metadata is retained; items are not regenerated from a configured ID. A refused sell-all entry is not counted as sold. A later attempt can proceed normally once the provider accepts payments.
 
 Zero/negative quantities are rejected before payment. If the inventory cannot supply the quoted quantity after the pre-trade check, the sale stops before contacting Vault.
 
-## Scope
+## What can't be known
 
-This does not make Vault and player storage a distributed transaction. A provider that throws after possibly moving money, returns an incorrect success/failure result, or a server crash during settlement has an ambiguous outcome. An exception is propagated, not converted into an explicit rejection; the reserved items are not blindly returned and the payment is not automatically retried. Operators must reconcile the inventory and provider ledger before compensating an ambiguous outcome. Durable crash recovery is separate work.
+A provider that throws may have moved the money or not. RoyalBazaar doesn't guess: items that were reserved for a sale are not returned, items of a purchase are not given, the payment is not tried again, and staff get a question in the console and in `/bazaar admin orders <player>`. Their answer, `/bazaar admin order-settle <id> done` or `undo`, pays or takes the difference.
+
+A server that stops in the middle of a trade settles it when the player is back, see "After a crash" in the README.
 
 ## Regression coverage
 
-`BazaarServiceTest` drives the real service with a rejecting/accepting economy hook and stateful inventory doubles. It covers full/partial-stack rejection, metadata preservation, success, sell-all retry, invalid quantities, stale inventory, guard rejection, and exception non-retry. These are unit-level fault-injection checks, not a live-player test of every Vault provider.
+`BazaarServiceTest` drives the real service with a rejecting/accepting economy hook and stateful inventory doubles. `TradeRecordsTest` stops the server at each point of a trade, and `OrderCrashTest` and `OrderTwoServersTest` do so at random while players trade, order, switch profile and change server; run them with `-DargLine="-Droyalbazaar.crashes=200"` after a change here. These are unit-level fault-injection checks, not a live-player test of every Vault provider.

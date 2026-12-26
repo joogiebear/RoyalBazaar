@@ -27,6 +27,9 @@ import java.util.UUID;
  */
 public final class OrderStore {
 
+    // older ones are not being made any more; their price stays until their player is back
+    private static final long UNSAVED_TRADE_MS = 40_000;
+
     private static final long HOUR_MS = 60L * 60L * 1000L;
     // what rounding to whole coins can add
     private static final double ROUNDING = 1e-5;
@@ -344,7 +347,8 @@ public final class OrderStore {
 
     /**
      * Fills one item's orders as far as their limits allow, each at the price the one before it left. The ids are
-     * tried in the order given, best price first, until one gets nothing.
+     * tried in the order given, best price first, until one gets nothing. A price that only trades made it reach
+     * which may still be taken back doesn't count yet.
      */
     public Fills fill(Curve curve, List<Long> buys, List<Long> sells) throws SQLException {
         long now = System.currentTimeMillis();
@@ -355,6 +359,8 @@ public final class OrderStore {
             }
             double before = curve.clamp(curve.fromStored(row.mid()));
             double mid = before;
+            double lowered = TradeStore.openFactor(tx, curve.stateId(), now - UNSAVED_TRADE_MS, false);
+            double raised = TradeStore.openFactor(tx, curve.stateId(), now - UNSAVED_TRADE_MS, true);
             int filled = 0;
             for (List<Long> ids : List.of(buys, sells)) {
                 for (long id : ids) {
@@ -364,8 +370,8 @@ public final class OrderStore {
                     }
                     boolean buy = order.side() == TradeSide.BUY;
                     int left = order.qty() - order.filled();
-                    int qty = buy ? OrderPricing.buyable(curve, mid, order.price(), left)
-                            : OrderPricing.sellable(curve, mid, order.price(), left);
+                    int qty = buy ? OrderPricing.buyable(curve, mid / lowered, order.price(), left)
+                            : OrderPricing.sellable(curve, mid / raised, order.price(), left);
                     if (qty <= 0) {
                         break;
                     }

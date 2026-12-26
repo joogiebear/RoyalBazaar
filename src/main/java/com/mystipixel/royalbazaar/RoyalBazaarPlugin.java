@@ -114,6 +114,7 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
     private SkyblockProfiles profiles;
     private OrderEngine orderEngine;
     private BukkitTask orderTask;
+    private BukkitTask purseTask;
     private BukkitTask orderNewsTask;
     private String serverId;
 
@@ -214,6 +215,7 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
         skyblockGate.registerIfEnabled(getServer().getPluginManager().getPlugin(SkyblockGate.SKYBLOCK));
         this.profiles = new SkyblockProfiles(this, service, messages);
         service.profiles(profiles);
+        service.notes(profiles.tradeNotes(), serverId);
         service.onTrade((player, profile, side, itemId, amount, total) -> {
             getServer().getPluginManager().callEvent(
                     new BazaarTradeEvent(player, side == TradeSide.BUY, itemId, amount, total, profile));
@@ -436,6 +438,7 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
 
     // also with orders turned off: what was handed over just before is still followed up, and can be collected
     private void startOrders() {
+        this.purseTask = getServer().getScheduler().runTaskTimer(this, service::watchPurses, 1L, 1L);
         this.orderTask = getServer().getScheduler().runTaskTimer(this, () -> {
             service.tick();
             orders.tick();
@@ -457,6 +460,9 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
     }
 
     private void cancelTasks() {
+        if (purseTask != null) {
+            purseTask.cancel();
+        }
         if (orderTask != null) {
             orderTask.cancel();
         }

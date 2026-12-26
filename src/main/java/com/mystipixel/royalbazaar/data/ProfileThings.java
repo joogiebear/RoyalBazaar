@@ -41,7 +41,8 @@ public final class ProfileThings implements ProfileRows {
 
     @Override
     public List<String> tables() {
-        return List.of("rb_orders", "rb_order_items", "rb_order_moves", "rb_returns");
+        return List.of("rb_orders", "rb_order_items", "rb_order_moves", "rb_returns", "rb_trade_moves",
+                "rb_trade_checks");
     }
 
     @Override
@@ -52,7 +53,7 @@ public final class ProfileThings implements ProfileRows {
     @Override
     public boolean hasRows(Connection connection, ProfileKey key) throws SQLException {
         String where = " WHERE player = ? AND " + OrderStore.sameProfile(profile(key));
-        for (String table : List.of("rb_orders", "rb_returns")) {
+        for (String table : List.of("rb_orders", "rb_returns", "rb_trade_moves", "rb_trade_checks")) {
             try (PreparedStatement ps = connection.prepareStatement("SELECT 1 FROM " + table + where + " LIMIT 1")) {
                 OrderStore.bindOwner(ps, 1, key.player(), profile(key));
                 try (ResultSet rs = ps.executeQuery()) {
@@ -69,7 +70,9 @@ public final class ProfileThings implements ProfileRows {
     public List<UUID> playersWithOldRows(Connection connection, int limit) throws SQLException {
         List<UUID> out = new ArrayList<>();
         try (PreparedStatement ps = connection.prepareStatement("SELECT player FROM rb_orders WHERE profile IS NULL"
-                + " UNION SELECT player FROM rb_returns WHERE profile IS NULL LIMIT ?")) {
+                + " UNION SELECT player FROM rb_returns WHERE profile IS NULL"
+                + " UNION SELECT player FROM rb_trade_moves WHERE profile IS NULL"
+                + " UNION SELECT player FROM rb_trade_checks WHERE profile IS NULL LIMIT ?")) {
             ps.setInt(1, limit);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
@@ -84,6 +87,9 @@ public final class ProfileThings implements ProfileRows {
     public void move(Tx tx, ProfileKey from, ProfileKey to, Why why) throws SQLException {
         List<OrderStore.OpenMove> open = OrderStore.transfer(tx, from.player(), profile(from), to.player(), profile(to));
         reassign(tx, "rb_returns", from, to);
+        reassign(tx, "rb_trade_checks", from, to);
+        cutOff(tx, from, to);
+        reassign(tx, "rb_trade_moves", from, to);
         if (why == Why.COOP_PAYOUT) {
             reassign(tx, "rb_transactions", from, to);
         }
@@ -98,6 +104,28 @@ public final class ProfileThings implements ProfileRows {
         }
     }
 
+    // The inventory that could tell is not loaded for this owner any more. Rare: the player has to change profile
+    // before the first join after the server went down in the middle of a trade.
+    private void cutOff(Tx tx, ProfileKey from, ProfileKey to) throws SQLException {
+        List<Long> ids = new ArrayList<>();
+        try (PreparedStatement ps = tx.connection().prepareStatement("SELECT id, side, quantity, item_id, coins"
+                + " FROM rb_trade_moves WHERE run <> ? AND player = ? AND " + OrderStore.sameProfile(profile(from)))) {
+            ps.setString(1, run);
+            OrderStore.bindOwner(ps, 2, from.player(), profile(from));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    ids.add(rs.getLong(1));
+                    boolean buy = rs.getInt(2) == 0;
+                    logger.severe("A bazaar trade of " + from.player() + " had not finished when their profile changed hands: "
+                            + (rs.getString(4).equals(TradeStore.KEPT) ? (buy ? "taking " : "paying ")
+                            : (buy ? "buying " : "selling ") + rs.getLong(3) + " " + rs.getString(4) + " for ")
+                            + rs.getDouble(5) + " coins. Compare with what " + to.player() + " has now.");
+                }
+            }
+        }
+        TradeStore.delete(tx, ids);
+    }
+
     private static void reassign(Tx tx, String table, ProfileKey from, ProfileKey to) throws SQLException {
         try (PreparedStatement ps = tx.connection().prepareStatement("UPDATE " + table
                 + " SET player = ?, profile = ? WHERE player = ? AND " + OrderStore.sameProfile(profile(from)))) {
@@ -110,16 +138,19 @@ public final class ProfileThings implements ProfileRows {
 
     @Override
     public boolean openElsewhere(UUID player) throws SQLException {
-        return database.orders().movingElsewhere(server, player, System.currentTimeMillis() - RECENT_MS);
+        long since = System.currentTimeMillis() - RECENT_MS;
+        return database.orders().movingElsewhere(server, player, since) || database.trades().openElsewhere(server, player, since);
     }
 
     @Override
     public void delete(Tx tx, ProfileKey key) throws SQLException {
         OrderStore.deleteAll(tx, key.player(), profile(key));
-        try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM rb_returns WHERE player = ? AND "
-                + OrderStore.sameProfile(profile(key)))) {
-            OrderStore.bindOwner(ps, 1, key.player(), profile(key));
-            ps.executeUpdate();
+        for (String table : List.of("rb_returns", "rb_trade_moves", "rb_trade_checks")) {
+            try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM " + table + " WHERE player = ? AND "
+                    + OrderStore.sameProfile(profile(key)))) {
+                OrderStore.bindOwner(ps, 1, key.player(), profile(key));
+                ps.executeUpdate();
+            }
         }
     }
 }

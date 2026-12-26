@@ -48,7 +48,7 @@ public final class SkyblockProfiles implements Profiles, SavedNotes, Listener {
 
     private static final String SWITCHED = "com.mystipixel.royalskyblock.api.ProfileSwitchEvent";
     private static final String NOTE = "royalbazaar:orders";
-    private static final NamespacedKey NOTE_KEY = Objects.requireNonNull(NamespacedKey.fromString(NOTE));
+    private static final String TRADE_NOTE = "royalbazaar:trades";
 
     private final Plugin plugin;
     private final BazaarService service;
@@ -227,30 +227,62 @@ public final class SkyblockProfiles implements Profiles, SavedNotes, Listener {
         return scope.skyblock().state() != Skyblock.State.TOO_OLD;
     }
 
-    // with RoyalSkyblock the inventory doesn't come from the player's own file, so neither may the note
     @Override
     public String read(UUID player) {
-        if (used()) {
-            return holding(player) == null ? null : scope.skyblock().note(player, NOTE);
-        }
-        Player online = plugin.getServer().getPlayer(player);
-        return online == null ? null
-                : online.getPersistentDataContainer().getOrDefault(NOTE_KEY, PersistentDataType.STRING, "");
+        return read(player, NOTE);
     }
 
     @Override
     public boolean write(UUID player, String note) {
+        return write(player, NOTE, note);
+    }
+
+    /** The note of instant trades, apart from the one of orders. */
+    public SavedNotes tradeNotes() {
+        return new SavedNotes() {
+            @Override
+            public boolean supported() {
+                return SkyblockProfiles.this.supported();
+            }
+
+            @Override
+            public String read(UUID player) {
+                return SkyblockProfiles.this.read(player, TRADE_NOTE);
+            }
+
+            @Override
+            public boolean write(UUID player, String note) {
+                return SkyblockProfiles.this.write(player, TRADE_NOTE, note);
+            }
+        };
+    }
+
+    // with RoyalSkyblock the inventory doesn't come from the player's own file, so neither may the note
+    private String read(UUID player, String key) {
         if (used()) {
-            return holding(player) != null && scope.skyblock().setNote(player, NOTE, note);
+            return holding(player) == null ? null : scope.skyblock().note(player, key);
+        }
+        Player online = plugin.getServer().getPlayer(player);
+        return online == null ? null
+                : online.getPersistentDataContainer().getOrDefault(pdc(key), PersistentDataType.STRING, "");
+    }
+
+    private static NamespacedKey pdc(String key) {
+        return Objects.requireNonNull(NamespacedKey.fromString(key));
+    }
+
+    private boolean write(UUID player, String key, String note) {
+        if (used()) {
+            return holding(player) != null && scope.skyblock().setNote(player, key, note);
         }
         Player online = plugin.getServer().getPlayer(player);
         if (online == null) {
             return false;
         }
         if (note.isEmpty()) {
-            online.getPersistentDataContainer().remove(NOTE_KEY);
+            online.getPersistentDataContainer().remove(pdc(key));
         } else {
-            online.getPersistentDataContainer().set(NOTE_KEY, PersistentDataType.STRING, note);
+            online.getPersistentDataContainer().set(pdc(key), PersistentDataType.STRING, note);
         }
         return true;
     }

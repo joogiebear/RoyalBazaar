@@ -43,7 +43,7 @@ import java.util.logging.Logger;
  */
 public final class BazaarDatabase {
 
-    static final int SCHEMA_VERSION = 6;
+    static final int SCHEMA_VERSION = 7;
     static final String OLD_PROPERTIES = "useSSL=false";
     static final String DEFAULT_PROPERTIES = "useSSL=false&allowPublicKeyRetrieval=true";
     private static final long HOUR_MS = 60L * 60L * 1000L;
@@ -76,6 +76,7 @@ public final class BazaarDatabase {
     private DataSource pool;
     private TxRunner db;
     private OrderStore orders;
+    private TradeStore trades;
 
     public BazaarDatabase(File dataFolder, ConfigurationSection storageConfig, Logger logger) {
         this.dataFolder = dataFolder;
@@ -99,6 +100,7 @@ public final class BazaarDatabase {
         this.pool = database.dataSource();
         this.db = database.tx();
         this.orders = new OrderStore(db);
+        this.trades = new TradeStore(db);
         try {
             migrate();
             if (!isMysql()) {
@@ -224,6 +226,9 @@ public final class BazaarDatabase {
                 addColumn(c, dialect, "rb_returns", "coins", "DOUBLE PRECISION NOT NULL DEFAULT 0");
                 addColumn(c, dialect, "rb_returns", "ref", "CHAR(36)");
                 addColumn(c, dialect, "rb_order_moves", "elsewhere", "INTEGER NOT NULL DEFAULT 0");
+            }
+            if (from < 7) {
+                TradeStore.createTables(c, dialect);
             }
         });
         if (before < SCHEMA_VERSION) {
@@ -353,7 +358,9 @@ public final class BazaarDatabase {
         if (!tx.lock("rb_state", "item_id", id)) {
             return null;
         }
-        try (PreparedStatement ps = tx.connection().prepareStatement(SELECT_ROW + " WHERE item_id = ?")) {
+        // a plain read could show what the row was before the wait for the lock
+        try (PreparedStatement ps = tx.connection().prepareStatement(SELECT_ROW + " WHERE item_id = ?"
+                + tx.dialect().forUpdate())) {
             ps.setString(1, id);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? readRow(rs) : null;
@@ -373,34 +380,87 @@ public final class BazaarDatabase {
     }
 
     /**
-     * Applies a trade's market impact and logs it, priced from the row as it is now. The caller has already
-     * moved the money or items at {@code quotedMid}; the trade is refused when the price has since moved by
+     * Applies a trade's market impact and logs it, priced from the row as it is now. The caller moves the
+     * money and items at {@code quotedMid}; the trade is refused when the price has since moved by
      * more than half the spread, which keeps a stale quote from ever beating the spread. {@code curve} is the
      * one the trade was quoted on, so its spread is the player's own after any mayor perk. {@code profile} is the
      * one the player trades on, or null.
      */
     public TradeOutcome trade(Curve curve, TradeSide side, long qty, double quotedMid, UUID player, UUID profile,
                               double total) throws SQLException {
+        return trade(curve, side, qty, quotedMid, player, profile, total, null);
+    }
+
+    /**
+     * As above, and writes down in the same transaction that its items and coins are still to be moved. With items a
+     * storage is yet to give, the price stays until {@link #took}.
+     */
+    public TradeOutcome trade(Curve curve, TradeSide side, long qty, double quotedMid, UUID player, UUID profile,
+                              double total, TradeStore.Begin begin) throws SQLException {
         long now = System.currentTimeMillis();
         return db.inTransaction(tx -> {
             StateRow row = lockedRow(tx, curve.stateId());
-            if (row == null) {
-                return new TradeOutcome(TradeOutcome.Status.MISSING, null, 0);
+            TradeOutcome refused = refused(row, curve, quotedMid);
+            if (refused != null) {
+                return refused;
             }
-            if (row.frozen()) {
-                return new TradeOutcome(TradeOutcome.Status.FROZEN, row, 0);
-            }
-            double fresh = curve.clamp(curve.fromStored(row.mid()));
-            if (Math.abs(fresh - quotedMid) > tolerance(curve, quotedMid)) {
-                return new TradeOutcome(TradeOutcome.Status.PRICE_MOVED, row, 0);
-            }
-            double after = side == TradeSide.BUY
-                    ? PricingEngine.midAfterBuy(curve, fresh, qty)
-                    : PricingEngine.midAfterSell(curve, fresh, qty);
-            StateRow written = writeMid(tx, row, curve.toStored(after), now);
+            boolean later = begin != null && begin.items() == TradeStore.Items.STORAGE_ASKED;
+            double after = after(row, curve, side, qty);
+            StateRow written = later ? row : writeMid(tx, row, curve.toStored(after), now);
             long logId = log(tx, player, profile, curve.id(), side, qty, after, total, now);
+            if (begin != null) {
+                TradeStore.insert(tx, logId, player, profile, curve.id(), side, qty, total, begin, curve.stateId(),
+                        written.mid() / row.mid(), now);
+            }
             return new TradeOutcome(TradeOutcome.Status.OK, written, logId);
         });
+    }
+
+    /**
+     * The storage has given the items of a trade: now it moves the price, unless that has gone away from the quote
+     * meanwhile. Then the trade stays on record as it was.
+     */
+    public TradeOutcome took(Curve curve, TradeSide side, long qty, double quotedMid, long id, double purse)
+            throws SQLException {
+        long now = System.currentTimeMillis();
+        return db.inTransaction(tx -> {
+            StateRow row = lockedRow(tx, curve.stateId());
+            TradeOutcome refused = refused(row, curve, quotedMid);
+            if (refused != null) {
+                return refused;
+            }
+            if (tx.lockAll("rb_trade_moves", "id", List.of(id)).isEmpty()) {
+                return new TradeOutcome(TradeOutcome.Status.MISSING, row, 0);
+            }
+            double after = after(row, curve, side, qty);
+            StateRow written = writeMid(tx, row, curve.toStored(after), now);
+            TradeStore.took(tx, id, purse, written.mid() / row.mid(), now);
+            try (PreparedStatement ps = tx.connection().prepareStatement(
+                    "UPDATE rb_transactions SET unit_mid = ? WHERE id = ?")) {
+                ps.setDouble(1, after);
+                ps.setLong(2, id);
+                ps.executeUpdate();
+            }
+            return new TradeOutcome(TradeOutcome.Status.OK, written, id);
+        });
+    }
+
+    private static TradeOutcome refused(StateRow row, Curve curve, double quotedMid) {
+        if (row == null) {
+            return new TradeOutcome(TradeOutcome.Status.MISSING, null, 0);
+        }
+        if (row.frozen()) {
+            return new TradeOutcome(TradeOutcome.Status.FROZEN, row, 0);
+        }
+        double fresh = curve.clamp(curve.fromStored(row.mid()));
+        return Math.abs(fresh - quotedMid) > tolerance(curve, quotedMid)
+                ? new TradeOutcome(TradeOutcome.Status.PRICE_MOVED, row, 0) : null;
+    }
+
+    private static double after(StateRow row, Curve curve, TradeSide side, long qty) {
+        double fresh = curve.clamp(curve.fromStored(row.mid()));
+        return side == TradeSide.BUY ? PricingEngine.midAfterBuy(curve, fresh, qty)
+                : PricingEngine.midAfterSell(curve, fresh, qty);
     }
 
     static double tolerance(Curve curve, double quotedMid) {
@@ -408,27 +468,87 @@ public final class BazaarDatabase {
     }
 
     /**
-     * Takes back a trade whose money step failed afterwards: moves the price the other way by the same
-     * quantity and deletes its log row.
+     * Takes back a trade that was not carried out: undoes exactly what it did to the price, which is less than its
+     * quantity says where the price met its floor or ceiling, and deletes its record and log row. Does nothing more
+     * when those are gone already.
      */
-    public StateRow undo(Curve curve, TradeSide side, long qty, long logId) throws SQLException {
+    public StateRow undo(Curve curve, long logId) throws SQLException {
         long now = System.currentTimeMillis();
+        return db.inTransaction(tx -> undo(tx, curve, logId, now));
+    }
+
+    private static StateRow undo(Tx tx, Curve curve, long logId, long now) throws SQLException {
+        StateRow row = lockedRow(tx, curve.stateId());
+        Double factor = TradeStore.factor(tx, logId);
+        TradeStore.delete(tx, List.of(logId));
+        try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM rb_transactions WHERE id = ?")) {
+            ps.setLong(1, logId);
+            ps.executeUpdate();
+        }
+        if (row == null || factor == null || factor == 1) {
+            return row;
+        }
+        return writeMid(tx, row, curve.toStored(curve.clamp(curve.fromStored(row.mid() / factor))), now);
+    }
+
+    /** A trade that turned out not to have happened. {@code curve} is null when the item is no longer listed. */
+    public record Undone(Curve curve, long id) {
+    }
+
+    /** Coins without the noise of adding and subtracting doubles. */
+    public static double clean(double coins) {
+        return java.math.BigDecimal.valueOf(coins).setScale(6, java.math.RoundingMode.HALF_EVEN).doubleValue();
+    }
+
+    /**
+     * Ends trades that were cut off: takes back those that did not happen, keeps {@code coins} for the player (below
+     * zero they are taken), and leaves the questions for staff. Returns the prices that changed. All or nothing: null,
+     * with nothing done, when one of them has been ended already.
+     */
+    public List<StateRow> settleTrades(UUID player, UUID profile, Collection<Long> ids, Collection<Undone> undone, double coins,
+                                List<TradeStore.Check> checks) throws SQLException {
+        long now = System.currentTimeMillis();
+        List<Undone> inOrder = undone.stream().filter(trade -> trade.curve() != null)
+                .sorted(java.util.Comparator.comparing(trade -> trade.curve().stateId())).toList();
         return db.inTransaction(tx -> {
-            StateRow row = lockedRow(tx, curve.stateId());
-            if (row == null) {
+            // the prices first, in one order, as every trade locks them
+            for (String item : inOrder.stream().map(trade -> trade.curve().stateId()).distinct().toList()) {
+                lockedRow(tx, item);
+            }
+            Set<Long> there = tx.lockAll("rb_trade_moves", "id", ids);
+            if (there.size() < ids.size()) {
                 return null;
             }
-            double fresh = curve.clamp(curve.fromStored(row.mid()));
-            double back = side == TradeSide.BUY
-                    ? PricingEngine.midAfterSell(curve, fresh, qty)
-                    : PricingEngine.midAfterBuy(curve, fresh, qty);
-            StateRow written = writeMid(tx, row, curve.toStored(back), now);
-            try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM rb_transactions WHERE id = ?")) {
-                ps.setLong(1, logId);
-                ps.executeUpdate();
+            Map<String, StateRow> prices = new LinkedHashMap<>();
+            for (Undone trade : inOrder) {
+                StateRow row = undo(tx, trade.curve(), trade.id(), now);
+                if (row != null) {
+                    prices.put(row.id(), row);
+                }
             }
-            return written;
+            // no longer listed, so there is no price to move back
+            for (Undone trade : undone) {
+                if (trade.curve() == null) {
+                    try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM rb_transactions WHERE id = ?")) {
+                        ps.setLong(1, trade.id());
+                        ps.executeUpdate();
+                    }
+                }
+            }
+            TradeStore.delete(tx, ids);
+            if (coins != 0) {
+                insertReturns(tx, player, List.of(PendingReturn.ofCoins(TradeStore.KEPT, coins, profile)), UUID.randomUUID().toString());
+            }
+            for (TradeStore.Check check : checks) {
+                TradeStore.ask(tx, check);
+            }
+            return List.copyOf(prices.values());
         });
+    }
+
+    /** Trades that are not known to be saved yet. */
+    public TradeStore trades() {
+        return trades;
     }
 
     static long log(Tx tx, UUID player, UUID profile, String itemId, TradeSide side, long qty, double unitMid,
@@ -452,7 +572,8 @@ public final class BazaarDatabase {
     }
 
     /**
-     * One stack, or an amount of coins, waiting for a player who left or changed profile during a trade.
+     * One stack, or an amount of coins, waiting for a player who left or changed profile during a trade. Coins below
+     * zero are still to be taken from them.
      * {@code profile} is the profile the trade began on, or null when that is not known or there are none.
      */
     public record PendingReturn(String itemId, byte[] stack, UUID profile, double coins) {
@@ -475,27 +596,40 @@ public final class BazaarDatabase {
 
     /** As above; does nothing when the database already has rows with this {@code ref}. */
     public void addReturns(UUID player, List<PendingReturn> stacks, String ref) throws SQLException {
-        long now = System.currentTimeMillis();
+        addReturns(player, stacks, ref, null);
+    }
+
+    /** As above, and ends the trade they come from. */
+    public void addReturns(UUID player, List<PendingReturn> stacks, String ref, Long trade) throws SQLException {
         db.inTransaction(tx -> {
             if (exists(tx.connection(), "SELECT 1 FROM rb_returns WHERE ref = ?", ref)) {
                 return null;
             }
-            try (PreparedStatement ps = tx.connection().prepareStatement(
-                    "INSERT INTO rb_returns (player, item_id, stack, ts, profile, coins, ref) VALUES (?,?,?,?,?,?,?)")) {
-                for (PendingReturn stack : stacks) {
-                    ps.setString(1, player.toString());
-                    ps.setString(2, stack.itemId());
-                    ps.setBytes(3, stack.stack());
-                    ps.setLong(4, now);
-                    ps.setString(5, stack.profile() == null ? null : stack.profile().toString());
-                    ps.setDouble(6, stack.coins());
-                    ps.setString(7, ref);
-                    ps.addBatch();
-                }
-                ps.executeBatch();
+            // no longer on record: another server has given up on this one and settled it
+            if (trade != null && TradeStore.delete(tx, List.of(trade)) == 0) {
+                return null;
             }
+            insertReturns(tx, player, stacks, ref);
             return null;
         });
+    }
+
+    static void insertReturns(Tx tx, UUID player, List<PendingReturn> stacks, String ref) throws SQLException {
+        long now = System.currentTimeMillis();
+        try (PreparedStatement ps = tx.connection().prepareStatement(
+                "INSERT INTO rb_returns (player, item_id, stack, ts, profile, coins, ref) VALUES (?,?,?,?,?,?,?)")) {
+            for (PendingReturn stack : stacks) {
+                ps.setString(1, player.toString());
+                ps.setString(2, stack.itemId());
+                ps.setBytes(3, stack.stack());
+                ps.setLong(4, now);
+                ps.setString(5, stack.profile() == null ? null : stack.profile().toString());
+                ps.setDouble(6, stack.coins());
+                ps.setString(7, ref);
+                ps.addBatch();
+            }
+            ps.executeBatch();
+        }
     }
 
     /**
@@ -504,6 +638,22 @@ public final class BazaarDatabase {
      * commits. Null takes what belongs to no profile.
      */
     public List<PendingReturn> takeReturns(UUID player, UUID profile, Consumer<PendingReturn> beforeRemoval)
+            throws SQLException {
+        return takeReturns(player, profile, null, beforeRemoval).rows();
+    }
+
+    /**
+     * What was taken from the returns; {@code record} is the number their coins are on record with, or 0, and
+     * {@code owes} whether some are left to be taken from the player.
+     */
+    public record Taken(List<PendingReturn> rows, double coins, long record, boolean owes) {
+    }
+
+    /**
+     * As above, and writes the coins down with the open trades until they have been paid. Of coins the player owes,
+     * what is not in their purse stays.
+     */
+    public Taken takeReturns(UUID player, UUID profile, TradeStore.Begin begin, Consumer<PendingReturn> beforeRemoval)
             throws SQLException {
         return db.inTransaction(tx -> {
             List<PendingReturn> out = new ArrayList<>();
@@ -533,7 +683,27 @@ public final class BazaarDatabase {
                     ps.executeBatch();
                 }
             }
-            return out;
+            double all = clean(out.stream().mapToDouble(PendingReturn::coins).sum());
+            double coins = begin == null ? all : Math.max(all, -Math.max(0, begin.purse()));
+            double left = clean(all - coins);
+            if (left < 0) {
+                insertReturns(tx, player, List.of(PendingReturn.ofCoins(TradeStore.KEPT, left, profile)),
+                        UUID.randomUUID().toString());
+            }
+            if (begin == null || coins == 0) {
+                return new Taken(out, coins, 0, left < 0);
+            }
+            long now = System.currentTimeMillis();
+            TradeSide side = coins < 0 ? TradeSide.BUY : TradeSide.SELL;
+            // open trades are numbered as the log is, so that they stay in order
+            long record = log(tx, player, profile, TradeStore.KEPT, side, 0, 0, 0, now);
+            try (PreparedStatement ps = tx.connection().prepareStatement("DELETE FROM rb_transactions WHERE id = ?")) {
+                ps.setLong(1, record);
+                ps.executeUpdate();
+            }
+            TradeStore.insert(tx, record, player, profile, TradeStore.KEPT, side, 0, Math.abs(coins), begin,
+                    TradeStore.KEPT, 1, now);
+            return new Taken(out, coins, record, left < 0);
         });
     }
 
@@ -542,7 +712,12 @@ public final class BazaarDatabase {
         long now = System.currentTimeMillis();
         return db.inTransaction(tx -> {
             StateRow row = lockedRow(tx, id);
-            return row == null ? null : writeMid(tx, row, mid, now);
+            if (row == null) {
+                return null;
+            }
+            // whatever trades did to the price before is gone with it
+            TradeStore.wearOff(tx, Map.of(id, 0.0));
+            return writeMid(tx, row, mid, now);
         });
     }
 
@@ -605,6 +780,8 @@ public final class BazaarDatabase {
                     }
                 }
             }
+            TradeStore.wearOff(tx, written.stream().collect(java.util.stream.Collectors.toMap(StateRow::id,
+                    row -> 1 - byId.get(row.id()).reversionRate())));
             return written;
         });
     }

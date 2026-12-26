@@ -6,6 +6,7 @@ import com.mystipixel.royalbazaar.config.CategoryConfig;
 import com.mystipixel.royalbazaar.data.BazaarDatabase;
 import com.mystipixel.royalbazaar.data.Order;
 import com.mystipixel.royalbazaar.data.OrderMove;
+import com.mystipixel.royalbazaar.data.TradeStore;
 import com.mystipixel.royalbazaar.gui.EffectDispatcher;
 import com.mystipixel.royalbazaar.gui.GuiManager;
 import com.mystipixel.royalbazaar.market.MarketItem;
@@ -236,6 +237,13 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
                                         : plugin.messages().get("orders.admin.waiting", "It settles by itself."),
                                 "direction", move.place() ? plugin.messages().get("orders.admin.into", "into the order")
                                         : plugin.messages().get("orders.admin.out", "to the player")));
+            }
+        });
+        service.checks(who.getUniqueId()).thenAccept(checks -> {
+            for (TradeStore.Check check : checks) {
+                plugin.messages().send(sender, "orders.admin.trade-line", "&cTrade {id}: &f{text}. &cSettle it with"
+                                + " &f/bazaar admin order-settle {id} <done|undo>&c: done &e${done}&c, undo &e${undo} &cto the player.",
+                        Map.of("id", check.id(), "text", check.text(), "done", fmt(check.ifDone()), "undo", fmt(check.ifNot())));
             }
         });
     }
