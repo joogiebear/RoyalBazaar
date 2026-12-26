@@ -4,9 +4,27 @@ import java.util.UUID;
 
 /**
  * A short text stored together with a player's inventory: whatever saves the one saves the other in the same write.
- * After a crash it tells which hand-overs of {@link OrderService} the saved inventory has. Main thread.
+ * After a crash it tells which hand-overs of {@link OrderService}, or trades, the saved inventory has. Main thread.
  */
 public interface SavedNotes {
+
+    /** Nowhere to keep them. */
+    SavedNotes NONE = new SavedNotes() {
+        @Override
+        public boolean supported() {
+            return false;
+        }
+
+        @Override
+        public String read(UUID player) {
+            return null;
+        }
+
+        @Override
+        public boolean write(UUID player, String note) {
+            return false;
+        }
+    };
 
     /** Whether notes can be kept on this server. */
     boolean supported();

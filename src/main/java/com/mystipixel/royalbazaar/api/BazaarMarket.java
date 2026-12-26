@@ -120,11 +120,11 @@ public interface BazaarMarket {
     /**
      * Sells up to {@code amount} of {@code id} from storage that isn't the player's inventory. Every check of
      * an ordinary sale runs first ({@code royalbazaar.use}, the {@code BazaarPreTradeEvent}, trade mode, frozen,
-     * EconGuard, one trade per player at a time); only then is {@code take} called, once, with how many to
-     * remove: at most {@code amount}, possibly fewer. take removes exactly that many and completes true once the
-     * removal is stored, or removes nothing and completes false (the sale is then refused; also when it hasn't
-     * answered within 30 seconds). If the trade or the
-     * payment fails after a successful take, {@code giveBack} is called once on the main thread with the same
+     * EconGuard, one trade per player at a time); only then is {@code take} called, once,
+     * with how many to remove: at most {@code amount}, possibly fewer. take removes exactly that many and completes
+     * true once the removal is stored, or removes nothing and completes false (the sale is then taken back; also when
+     * it hasn't answered within 30 seconds). If the
+     * price has changed too much by then, or the payment fails, {@code giveBack} is called once on the main thread with the same
      * number, possibly after the player has left: key it to what take captured, not to the online player. A take that
      * completes true after the Bazaar gave up on it is given back too; if the Bazaar has been disabled by then,
      * on the thread that completed it.

@@ -133,7 +133,7 @@ tab completion and apply on restart.
 | `/bz admin history <player> [page]` | **Admin.** A player's trades, also when they are offline |
 | `/bz admin flow [item]` | **Admin.** Coins the bazaar paid out and took in over the last 24 hours, in all and for the items that created the most, or for one item |
 | `/bz admin orders <player>` | **Admin.** A player's orders, on every profile |
-| `/bz admin order-settle <hand-over> <done\|undo>` | **Admin.** Decide a hand-over a crash left unclear (see [After a crash](#after-a-crash)) |
+| `/bz admin order-settle <hand-over> <done\|undo>` | **Admin.** Decide a trade or hand-over a crash left unclear (see [After a crash](#after-a-crash)) |
 | `/bz admin order-give <order> <player>` | **Admin.** Give an order to the profile a player is on now, unless that is Ironman |
 | `/bz admin old-data [player]` | **Admin.** Who still has orders or items from before RoyalSkyblock was added; with a name, move theirs to a profile |
 | `/bz admin skyblock-removed [confirm]` | **Admin.** Say that RoyalSkyblock was removed for good (see [With RoyalSkyblock](#with-royalskyblock)) |
@@ -425,12 +425,21 @@ your `messages.yml`; copy the `orders:` section from the jar to change them.
 
 ### After a crash
 
-Every hand-over between a player and an order is written down first, and settled when the player is back on that server
-after a crash. Items are always settled by themselves. Coins are settled by looking at the player's purse. If that
-doesn't tell for certain, the order is held for staff, and the console says what was going on and which command to
-use. `/bz admin orders <player>` lists such hand-overs too. Look whether the coins moved, then run
-`/bz admin order-settle <hand-over> done`, or `undo` if they did not. For a hand-over of another server that is gone
-for good, add `confirm`.
+Every trade, and every hand-over between a player and an order, is written down first, and settled when the player is
+back on that server after a crash. The player can't trade until that is done, usually for less than a second.
+
+Items are settled by themselves: a trade counts if the inventory has it, and is taken back out of the market if not. The
+one exception is a sale from sacks that stopped while the sacks were taking the items out: staff are asked whether they
+did.
+
+Coins are settled by looking at the player's purse. If that doesn't tell for certain, because something else paid or
+charged the player just before the crash, it is left to staff, and the console says what was going on and which command
+to use. `/bz admin orders <player>` lists what is waiting too, and for a trade what each answer pays or takes. Look
+whether the coins moved, then run `/bz admin order-settle <hand-over> done`, or `undo` if they did not. For a hand-over
+of another server that is gone for good, add `confirm`.
+
+What is still to be paid or taken arrives when the player is next on that profile. If they no longer have the coins, it
+waits until they do.
 
 ## EcoShop anchoring
 
@@ -616,8 +625,9 @@ storage:
 Tables: `rb_state` (current prices and freezes), `rb_history` (snapshots for graphs / 24h change),
 `rb_stats` (7-day range and 24h baseline worked out from the snapshots), `rb_transactions` (audit log),
 `rb_lease` (which server runs the market clock), `rb_orders`, `rb_order_items` and `rb_order_moves` (buy and
-sell orders, the items in them, and what is being handed over right now), `rb_returns` (items and coins waiting for a
-player who left during a trade), `rb_profile_*` (which data has moved to a profile).
+sell orders, the items in them, and what is being handed over right now), `rb_trade_moves` (trades that are not saved
+yet), `rb_trade_checks` (questions about trades for staff), `rb_returns` (items and coins waiting for a player who left
+during a trade), `rb_profile_*` (which data has moved to a profile).
 
 ### Several servers, one market
 
@@ -628,8 +638,7 @@ one freeze, one history. A hub and island servers all trade against the same mar
   writes the new price in one transaction, so two servers trading the same item at the same moment
   never overwrite each other.
 - **You pay the price you were shown.** If another server moved the price by more than half the
-  spread since your menu last updated, the trade is refused, your money or items come back, and you
-  see the new price. Smaller moves still trade at the quoted price.
+  spread since your menu last updated, the trade is refused and you see the new price. Smaller moves still trade at the quoted price.
 - **Other servers' trades show up within `refresh-seconds`.** Each server checks which rows changed
   and reads only those.
 - **One server runs the market clock.** Price reversion, history snapshots and the 7-day and 24h
@@ -643,9 +652,9 @@ one freeze, one history. A hub and island servers all trade against the same mar
   happens. If each server has its own balances, a player can buy cheap here and spend the money
   there; use a network-wide economy such as RoyalBank on the same database server.
 
-A trade now takes a round trip to the database before it completes: money (or items) leave first,
-the database decides, then items (or money) are delivered. If the database refuses or fails, the
-first step is reversed. One trade per player runs at a time, so a double click can't spend the same
+A trade takes a round trip to the database before it completes: the database decides first, then
+money and items change hands together. If the database refuses or fails, nothing has moved. If the player can't
+complete the trade any more, because they left or spent the money meanwhile, it is taken back out of the market. One trade per player runs at a time, so a double click can't spend the same
 quote twice.
 
 ```yaml

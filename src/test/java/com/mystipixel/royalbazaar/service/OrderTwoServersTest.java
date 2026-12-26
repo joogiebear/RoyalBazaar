@@ -22,6 +22,9 @@ class OrderTwoServersTest {
     private static final int ROUNDS = Integer.getInteger("royalbazaar.crashes", 25);
     private static final List<String> NAMES = List.of("one", "two");
 
+    // rounds in which neither answer to a question put the coins right
+    private int byHands;
+
     @TempDir
     Path dir;
 
@@ -42,13 +45,15 @@ class OrderTwoServersTest {
                 world.database.close();
             }
         }
+        assertTrue(byHands <= 1 + ROUNDS / 50, "staff had to work out the coins themselves in " + byHands + " rounds");
     }
 
-    private static void play(OrderWorld world, Random random, List<String> trace) throws Exception {
+    private void play(OrderWorld world, Random random, List<String> trace) throws Exception {
         world.wallet.coins = 5000;
         world.savePurse(world.wallet);
         world.give("plain", 100);
         world.give("named", 60);
+        world.home().sack = 2000;
         world.home().disk = OrderWorld.snapshot(world.home());
         world.use("two");
         world.use("one");
@@ -62,6 +67,7 @@ class OrderTwoServersTest {
                 trace.add(step + ": " + did);
             }
         }
+        world.failSaves = false;
         for (int lap = 0; lap < 2; lap++) {
             for (String name : NAMES) {
                 if (!world.online) {
@@ -89,6 +95,17 @@ class OrderTwoServersTest {
                 }
             }
         }
+        double byHand = world.answerTrades(coins, items);
+        for (String name : NAMES) {
+            world.hop(name);
+            for (int i = 0; i < 5; i++) {
+                world.secondEverywhere();
+                world.drainEverywhere();
+            }
+        }
+        assertEquals(List.of(), world.openTrades(), "every trade is settled");
+        coins -= byHand;
+        byHands += Math.abs(byHand) > 0.1 ? 1 : 0;
         trace.add("orders: " + world.stored());
         assertEquals(List.of(), world.database.orders().movesOfAnyProfile(world.id), "every hand-over is settled");
         assertEquals(items, world.items(), "items");
@@ -96,11 +113,15 @@ class OrderTwoServersTest {
     }
 
     private static String act(OrderWorld world, Random random) throws Exception {
+        if (random.nextInt(60) == 0) {
+            world.failSaves = !world.failSaves;
+            return "saves fail: " + world.failSaves;
+        }
         int dice = random.nextInt(100);
         String any = NAMES.get(random.nextInt(2));
         if (dice < 44) {
             world.use(any);
-            OrderWorld.step(dice < 20 ? world.dbWork : dice < 38 ? world.mainWork : world.saveWork);
+            OrderWorld.step(dice < 20 ? world.dbWork : dice < 38 ? world.mainWork : dice < 41 ? world.saveWork : world.sackWork);
             world.use(world.at);
             return "";
         } else if (dice < 52) {
@@ -130,7 +151,9 @@ class OrderTwoServersTest {
             world.join();
             return "join " + any + " note " + world.home().note + " purse " + world.wallet.coins;
         }
-        if (dice < 70) {
+        if (dice < 70 && random.nextBoolean()) {
+            return world.trade(random);
+        } else if (dice < 70) {
             TradeSide side = random.nextBoolean() ? TradeSide.BUY : TradeSide.SELL;
             int amount = 1 + random.nextInt(90);
             double price = 3 + random.nextInt(1500) / 100.0;

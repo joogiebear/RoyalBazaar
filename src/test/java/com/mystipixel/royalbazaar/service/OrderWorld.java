@@ -58,7 +58,7 @@ final class OrderWorld {
     static final int SLOTS = 8;
 
     /** Inventory and note, saved in one write. */
-    record Saved(Map<Integer, String> slots, String note) {
+    record Saved(Map<Integer, String> slots, String note, String tradeNote) {
     }
 
     /** A purse as the economy wrote it, with the hand-overs whose coins are in it. */
@@ -69,7 +69,10 @@ final class OrderWorld {
     static final class Home {
         ItemStack[] slots = new ItemStack[SLOTS];
         String note = "";
-        Saved disk = new Saved(Map.of(), "");
+        String tradeNote = "";
+        // kept by another plugin, in a database of its own
+        long sack;
+        Saved disk = new Saved(Map.of(), "", "");
         double coins;
         double income;
         final Set<String> moves = new HashSet<>();
@@ -91,6 +94,8 @@ final class OrderWorld {
     boolean failSaves;
     boolean failDatabase;
     boolean economyThrows;
+    boolean balanceThrows;
+    boolean economyRefuses;
     int maxOpen = 7;
     Duration lifetime = Duration.ofDays(7);
     String serverId = "one";
@@ -105,14 +110,14 @@ final class OrderWorld {
 
     /** One of several servers on the same database, profiles and economy. */
     record Srv(OrderService orders, OrderEngine engine, BazaarService bazaar, Deque<Runnable> db, Deque<Runnable> main,
-               Deque<Runnable> saves) {
+               Deque<Runnable> saves, Deque<Runnable> sacks, Server server) {
     }
 
     final Map<String, Srv> servers = new HashMap<>();
 
     /** Makes the fields point at that server, starting it if it is not there. */
     void use(String name) {
-        servers.put(serverId, new Srv(orders, engine, bazaar, dbWork, mainWork, saveWork));
+        servers.put(serverId, new Srv(orders, engine, bazaar, dbWork, mainWork, saveWork, sackWork, running));
         serverId = name;
         Srv srv = servers.get(name);
         if (srv == null) {
@@ -126,11 +131,14 @@ final class OrderWorld {
             dbWork = srv.db();
             mainWork = srv.main();
             saveWork = srv.saves();
+            sackWork = srv.sacks();
+            running = srv.server();
         }
     }
 
     /** The plugin is disabled and enabled again while the server runs. */
     void reload(boolean savesLand) {
+        bazaar.close();
         orders.close();
         while (!dbWork.isEmpty() || !mainWork.isEmpty()) {
             step(dbWork);
@@ -147,6 +155,7 @@ final class OrderWorld {
         online = was;
         if (online) {
             orders.resumed(player);
+            bazaar.deliverReturns(player);
         }
     }
 
@@ -156,13 +165,18 @@ final class OrderWorld {
         while (step(saveWork)) {
             // earlier saves of this server land before its last one
         }
-        home().disk = snapshot(home());
+        if (failSaves) {
+            restore(home());
+        } else {
+            home().disk = snapshot(home());
+        }
         orders.left(id);
         online = false;
         use(to);
         at = to;
         online = true;
         orders.loaded(player);
+        bazaar.deliverReturns(player);
     }
 
     /** Only this server goes down. */
@@ -182,6 +196,8 @@ final class OrderWorld {
         String back = serverId;
         for (String name : List.copyOf(servers.keySet())) {
             use(name);
+            bazaar.watchPurses();
+            bazaar.tick();
             orders.tick();
         }
         use(back);
@@ -194,7 +210,7 @@ final class OrderWorld {
             ran = false;
             for (String name : List.copyOf(servers.keySet())) {
                 use(name);
-                while (step(dbWork) | step(saveWork) | step(mainWork)) {
+                while (step(dbWork) | step(saveWork) | step(sackWork) | step(mainWork)) {
                     ran = true;
                 }
             }
@@ -214,6 +230,8 @@ final class OrderWorld {
     Deque<Runnable> dbWork = new ArrayDeque<>();
     Deque<Runnable> mainWork = new ArrayDeque<>();
     Deque<Runnable> saveWork = new ArrayDeque<>();
+    Deque<Runnable> sackWork = new ArrayDeque<>();
+    Server running;
     OrderService orders;
     OrderEngine engine;
     BazaarService bazaar;
@@ -235,6 +253,13 @@ final class OrderWorld {
             home().slots = ((ItemStack[]) i.getArgument(0)).clone();
             return null;
         }).when(inventory).setStorageContents(any());
+        when(inventory.addItem(any(ItemStack[].class))).thenAnswer(i -> {
+            for (Object given : i.getArguments()) {
+                add((ItemStack) given);
+            }
+            return new HashMap<Integer, ItemStack>();
+        });
+        when(player.getServer()).thenAnswer(i -> running);
         profile = withProfiles ? UUID.randomUUID() : null;
         homes.put(profile, new Home());
         boot();
@@ -249,9 +274,10 @@ final class OrderWorld {
         Deque<Runnable> db = dbWork = new ArrayDeque<>();
         Deque<Runnable> main = mainWork = new ArrayDeque<>();
         Deque<Runnable> saves = saveWork = new ArrayDeque<>();
+        sackWork = new ArrayDeque<>();
         online = false;
         String me = serverId;
-        Server server = mock(Server.class, withSettings().stubOnly());
+        Server server = running = mock(Server.class, withSettings().stubOnly());
         when(server.getPlayer(any(UUID.class))).thenAnswer(i -> online && me.equals(at) && id.equals(i.getArgument(0)) ? player : null);
         MainThread mainThread = main::add;
         DbExecutor executor = mock(DbExecutor.class, withSettings().stubOnly());
@@ -275,22 +301,31 @@ final class OrderWorld {
         when(vault.smallestCoin()).thenAnswer(i -> smallest);
         when(vault.charge(anyDouble())).thenAnswer(i -> Math.ceil((double) i.getArgument(0) / smallest - 1e-6) * smallest);
         when(vault.payout(anyDouble())).thenAnswer(i -> Math.floor((double) i.getArgument(0) / smallest + 1e-6) * smallest);
-        when(vault.balance(any())).thenAnswer(i -> purse().coins);
+        when(vault.balance(any())).thenAnswer(i -> {
+            if (balanceThrows) {
+                throw new IllegalStateException("The economy is away");
+            }
+            return purse().coins;
+        });
         when(vault.formatTotal(anyDouble())).thenAnswer(i -> String.valueOf((double) i.getArgument(0)));
         when(vault.has(any(), anyDouble())).thenAnswer(i -> purse().coins >= (double) i.getArgument(1));
         when(vault.withdraw(any(), anyDouble())).thenAnswer(i -> {
-            if (purse().coins < (double) i.getArgument(1)) {
+            if (economyRefuses || purse().coins < (double) i.getArgument(1)) {
                 return false;
             }
             pay(-(double) i.getArgument(1));
             return true;
         });
         when(vault.deposit(any(), anyDouble())).thenAnswer(i -> {
+            if (economyRefuses) {
+                return false;
+            }
             pay(i.getArgument(1));
             return true;
         });
         EcoHook eco = mock(EcoHook.class, withSettings().stubOnly());
         when(eco.matches(anyString(), any())).thenAnswer(i -> i.getArgument(1) != null);
+        when(eco.countHeld(any(), anyString())).thenAnswer(i -> held());
         when(eco.create(anyString(), anyInt())).thenAnswer(i -> stack("plain", i.getArgument(1)));
         EconGuardHook guard = mock(EconGuardHook.class, withSettings().stubOnly());
         when(guard.allow(any(), any(), anyString(), anyLong(), anyDouble())).thenReturn(true);
@@ -304,6 +339,7 @@ final class OrderWorld {
         }).when(messages).send(any(CommandSender.class), anyString(), anyString(), anyMap());
         PluginConfig config = mock(PluginConfig.class, withSettings().stubOnly());
         when(config.ordersEnabled()).thenReturn(true);
+        when(config.inventoryFullPolicy()).thenReturn("partial");
         when(config.maxOpenOrders()).thenAnswer(i -> maxOpen);
         when(config.orderLifetime()).thenAnswer(i -> lifetime);
         when(config.maxOrderAmount()).thenReturn(71_680);
@@ -356,8 +392,38 @@ final class OrderWorld {
             });
             return done;
         });
-        bazaar = new BazaarService(market, database, executor, mock(PriceRefresher.class), vault, eco, guard, config,
-                messages, LOG);
+        PriceRefresher prices = mock(PriceRefresher.class, withSettings().stubOnly());
+        doAnswer(i -> {
+            if (i.getArgument(0) != null) {
+                item.apply(i.getArgument(0));
+            }
+            return null;
+        }).when(prices).accept(any());
+        Logger silent = Logger.getLogger("OrderWorld.trades");
+        silent.setLevel(Level.OFF);
+        bazaar = new BazaarService(market, database, executor, prices, vault, eco, guard, config, messages, silent,
+                who -> 1.0, saver, () -> now);
+        bazaar.profiles(profiles);
+        bazaar.notes(new SavedNotes() {
+            @Override
+            public boolean supported() {
+                return true;
+            }
+
+            @Override
+            public String read(UUID who) {
+                return online && me.equals(at) ? home().tradeNote : null;
+            }
+
+            @Override
+            public boolean write(UUID who, String note) {
+                if (!(online && me.equals(at))) {
+                    return false;
+                }
+                home().tradeNote = note;
+                return true;
+            }
+        }, serverId);
         bazaar.onTrade(heard);
         OrderService.StackCodec codec = new OrderService.StackCodec() {
             @Override
@@ -385,7 +451,9 @@ final class OrderWorld {
             throw new IllegalStateException("The economy is away");
         }
         purse().coins += coins;
-        purse().moves.add(marked.getLast());
+        if (!marked.isEmpty()) {
+            purse().moves.add(marked.getLast());
+        }
         dirty(purse());
     }
 
@@ -404,6 +472,7 @@ final class OrderWorld {
         purse().coins += coins;
         purse().income += coins;
         dirty(purse());
+        bazaar.watchPurses();       // the next tick
     }
 
     void savePurse(Home home) {
@@ -418,7 +487,7 @@ final class OrderWorld {
                 slots.put(i, kind(home.slots[i]) + ":" + home.slots[i].getAmount());
             }
         }
-        return new Saved(slots, home.note);
+        return new Saved(slots, home.note, home.tradeNote);
     }
 
     static void restore(Home home) {
@@ -426,6 +495,7 @@ final class OrderWorld {
         home.disk.slots().forEach((slot, what) ->
                 home.slots[slot] = stack(what.split(":")[0], Integer.parseInt(what.split(":")[1])));
         home.note = home.disk.note();
+        home.tradeNote = home.disk.tradeNote();
     }
 
     /** The server goes down without saving anything more. */
@@ -443,6 +513,7 @@ final class OrderWorld {
 
     /** /stop: the plugin finishes its database work, then the server saves everything. */
     void stopServer() {
+        bazaar.close();
         orders.close();
         while (!dbWork.isEmpty() || !mainWork.isEmpty()) {
             step(dbWork);
@@ -456,6 +527,7 @@ final class OrderWorld {
     void join() {
         online = true;
         orders.loaded(player);
+        bazaar.deliverReturns(player);
     }
 
     void quit() {
@@ -468,6 +540,7 @@ final class OrderWorld {
         home().disk = snapshot(home());
         profile = other;
         orders.loaded(player);
+        bazaar.deliverReturns(player);
     }
 
     /** The player left a coop: what they had on it goes to the profile they are on now, as ProfileScope does it. */
@@ -498,7 +571,7 @@ final class OrderWorld {
 
     /** Runs what is waiting until nothing is. */
     void drain() {
-        while (step(dbWork) | step(saveWork) | step(mainWork)) {
+        while (step(dbWork) | step(saveWork) | step(sackWork) | step(mainWork)) {
             // until nothing is left
         }
     }
@@ -519,6 +592,8 @@ final class OrderWorld {
                 savePurse(home);
             }
         }
+        bazaar.watchPurses();
+        bazaar.tick();
         orders.tick();
     }
 
@@ -539,6 +614,109 @@ final class OrderWorld {
                 drain();
             }
         }
+    }
+
+    private void add(ItemStack given) {
+        int left = given.getAmount();
+        for (ItemStack slot : home().slots) {
+            if (slot != null && left > 0 && kind(slot).equals(kind(given)) && slot.getAmount() < 64) {
+                int more = Math.min(left, 64 - slot.getAmount());
+                slot.setAmount(slot.getAmount() + more);
+                left -= more;
+            }
+        }
+        for (int i = 0; i < SLOTS && left > 0; i++) {
+            if (home().slots[i] == null) {
+                home().slots[i] = stack(kind(given), Math.min(64, left));
+                left -= home().slots[i].getAmount();
+            }
+        }
+        if (left > 0) {
+            throw new IllegalStateException("No room for " + left);
+        }
+    }
+
+    List<String> openTrades() throws SQLException {
+        List<String> out = new ArrayList<>();
+        try (Connection c = database.dataSource().getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT id, side, quantity, coins FROM rb_trade_moves")) {
+            while (rs.next()) {
+                out.add(rs.getLong(1) + " " + rs.getInt(2) + " " + rs.getLong(3) + " " + rs.getDouble(4));
+            }
+        }
+        for (var check : database.trades().checks(id)) {
+            out.add(check.toString());
+        }
+        return out;
+    }
+
+    /** One instant trade: a buy, a sale, or a sale from the sack. */
+    String trade(java.util.Random random) {
+        int kind = random.nextInt(3);
+        int amount = 1 + random.nextInt(60);
+        if (kind == 0) {
+            bazaar.buy(player, WHEAT, amount);
+            return "buy " + amount;
+        } else if (kind == 1) {
+            bazaar.sell(player, WHEAT, amount);
+            return "sell " + amount;
+        }
+        sellFromSack(amount);
+        return "sell from sack " + amount;
+    }
+
+    /** Sells from the sack of the profile they are on. */
+    CompletableFuture<com.mystipixel.royalbazaar.market.TradeResult> sellFromSack(long amount) {
+        Home from = home();
+        Deque<Runnable> sacks = sackWork;
+        return bazaar.sellFrom(player, WHEAT, amount, n -> {
+            CompletableFuture<Boolean> done = new CompletableFuture<>();
+            sacks.add(() -> {
+                boolean there = from.sack >= n;
+                from.sack -= there ? n : 0;
+                done.complete(there);
+            });
+            return done;
+        }, n -> from.sack += n);
+    }
+
+    /**
+     * Staff answer what the plugin asks about trades, knowing how many coins are missing. Returns what neither answer
+     * covers, so what they would have to correct by hand.
+     */
+    double answerTrades(double coins, long items) throws SQLException {
+        List<com.mystipixel.royalbazaar.data.TradeStore.Check> checks = database.trades().checks(id);
+        if (checks.isEmpty()) {
+            return 0;
+        }
+        double missing = coins - coins();
+        long tooMany = items() - items;
+        double best = Double.MAX_VALUE;
+        double worst = Double.MAX_VALUE;
+        int answers = 0;
+        for (int mask = 0; mask < 1 << checks.size(); mask++) {
+            double sum = 0;
+            long gone = 0;
+            for (int i = 0; i < checks.size(); i++) {
+                var check = checks.get(i);
+                sum += (mask >> i & 1) == 1 ? check.ifDone() : check.ifNot();
+                if ((mask >> i & 1) == 0 && check.trade() != null) {
+                    double[] logged = logged(check.trade());
+                    gone += (long) logged[0];
+                    sum += logged[1];
+                }
+            }
+            double off = Math.abs(missing - sum) + 10_000 * Math.abs(tooMany - gone);
+            if (off < worst) {
+                worst = off;
+                best = missing - sum;
+                answers = mask;
+            }
+        }
+        for (int i = 0; i < checks.size(); i++) {
+            orders.settleByStaff(mock(CommandSender.class), checks.get(i).id(), (answers >> i & 1) == 1, false);
+        }
+        return best;
     }
 
     void give(String kind, int amount) {
@@ -566,7 +744,7 @@ final class OrderWorld {
 
     /** Every item there is, in inventories and orders, with what the bazaar bought or sold taken back out. */
     long items() throws SQLException {
-        long all = homes.values().stream().mapToLong(home -> held(home, null)).sum() + (long) ledger("quantity");
+        long all = homes.values().stream().mapToLong(home -> held(home, null) + home.sack).sum() + (long) ledger("quantity");
         for (Order order : stored()) {
             all += order.side() == com.mystipixel.royalbazaar.market.TradeSide.BUY ? order.itemsReady()
                     : order.qty() - order.filled() - order.returned();
@@ -581,6 +759,13 @@ final class OrderWorld {
             all += order.coinsReady() + (order.status().ended() ? 0 : Math.max(0, order.held() - order.traded()));
         }
         return all;
+    }
+
+    private double[] logged(long trade) throws SQLException {
+        try (Connection c = database.dataSource().getConnection(); Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT quantity, total FROM rb_transactions WHERE id = " + trade)) {
+            return rs.next() ? new double[]{rs.getLong(1), rs.getDouble(2)} : new double[2];
+        }
     }
 
     // sold minus bought

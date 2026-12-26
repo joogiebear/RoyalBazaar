@@ -104,6 +104,25 @@ class SqliteDatabaseTest extends DatabaseScenarios {
     }
 
     @Test
+    void aVersionSixDatabaseGetsTheTradeRecords() throws Exception {
+        a.close();
+        b.close();
+        String url = "jdbc:sqlite:" + dataFolder.resolve("shared.db").toAbsolutePath();
+        try (Connection c = DriverManager.getConnection(url); Statement st = c.createStatement()) {
+            st.executeUpdate("DROP TABLE rb_trade_moves");
+            st.executeUpdate("DROP TABLE rb_trade_checks");
+            st.executeUpdate("UPDATE rb_schema_version SET version = 6");
+        }
+        a = open();
+        b = open();
+        assertEquals(List.of(), b.trades().checks(PLAYER));
+        assertTrue(hasIndex(a, "rb_trade_moves", "idx_rb_trade_moves_player"));
+        a.addReturns(PLAYER, List.of(BazaarDatabase.PendingReturn.ofCoins("minecraft:wheat", 3, null)));
+        assertEquals(3, a.takeReturns(PLAYER, null, new TradeStore.Begin("a", "run", 1, TradeStore.Items.STORAGE_TOOK),
+                stack -> { }).coins());
+    }
+
+    @Test
     void startingCompactsAFileMostlyMadeOfPrunedHistory() throws Exception {
         a.close();
         b.close();

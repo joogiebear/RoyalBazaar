@@ -157,7 +157,7 @@ public final class OrderService {
     private final String serverId;
     private final StackCodec codec;
     private final LongSupplier clock;
-    private final String run = newId();
+    private final String run;
 
     private final Map<UUID, Move> byPlayer = new HashMap<>();
     private final Map<String, Move> byId = new HashMap<>();
@@ -179,6 +179,7 @@ public final class OrderService {
                  StackCodec codec, LongSupplier clock) {
         this.server = server;
         this.bazaar = bazaar;
+        this.run = bazaar.run();
         this.market = market;
         this.orders = orders;
         this.db = db;
@@ -1003,6 +1004,8 @@ public final class OrderService {
         if (closed) {
             return;
         }
+        // instant trades first, in the same tick: both read the purse
+        bazaar.loaded(player, saveFirst);
         UUID id = player.getUniqueId();
         Move open = byPlayer.get(id);
         if (open != null && !open.moved()) {
@@ -1148,6 +1151,7 @@ public final class OrderService {
      * included. Call it before their orders are moved: what this process still does with them is finished first.
      */
     public void changingHands(UUID player, UUID profile) {
+        bazaar.changingHands(player, profile);
         for (Move move : List.copyOf(byId.values())) {
             if (!move.player.equals(player) || !profile.equals(move.profile)) {
                 continue;
@@ -1218,6 +1222,16 @@ public final class OrderService {
         long now = clock.getAsLong();
         boolean running = byId.containsKey(moveId);
         db.submit("settle hand-over " + moveId, () -> {
+            UUID trader = bazaar.decide(moveId, happened);
+            if (trader != null) {
+                db.mainThread().execute(() -> {
+                    Player player = server.getPlayer(trader);
+                    if (player != null) {
+                        bazaar.deliverReturns(player);
+                    }
+                });
+                return null;
+            }
             OrderMove move = orders.move(moveId);
             if (move == null || running || !move.held() && now - move.ts() < STAFF_MAY_SETTLE_MS) {
                 return "";
@@ -1233,7 +1247,7 @@ public final class OrderService {
                         + " the player is back there. Only if that server is gone, add confirm to the command.",
                         Map.of("id", moveId, "server", refusal));
             } else if (failure == null && refusal == null) {
-                logger.info(staff.getName() + " settled the order hand-over " + moveId + " as " + (happened ? "done" : "undone") + ".");
+                logger.info(staff.getName() + " settled the hand-over " + moveId + " as " + (happened ? "done" : "undone") + ".");
                 messages.send(staff, "orders.admin.settled", "&aSettled {id}.", Map.of("id", moveId));
             } else {
                 messages.send(staff, "orders.admin.not-settled", "&cNothing to settle is called {id}, or it is still going through.",

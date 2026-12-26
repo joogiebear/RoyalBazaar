@@ -25,6 +25,9 @@ class OrderCrashTest {
 
     private static final int ROUNDS = Integer.getInteger("royalbazaar.crashes", 25);
 
+    // rounds in which neither answer to a question put the coins right
+    private int byHands;
+
     @TempDir
     Path dir;
 
@@ -48,9 +51,10 @@ class OrderCrashTest {
                 world.database.close();
             }
         }
+        assertTrue(byHands <= 1 + ROUNDS / 50, "staff had to work out the coins themselves in " + byHands + " rounds");
     }
 
-    private static void play(OrderWorld world, Random random, List<String> trace) throws Exception {
+    private void play(OrderWorld world, Random random, List<String> trace) throws Exception {
         List<UUID> profiles = new ArrayList<>(world.homes.keySet());
         if (world.withProfiles) {
             UUID second = UUID.randomUUID();
@@ -62,6 +66,7 @@ class OrderCrashTest {
             world.purse().coins = 5000;
             world.give("plain", 100);
             world.give("named", 60);
+            world.home().sack = 2000;
             world.home().disk = OrderWorld.snapshot(world.home());
             world.savePurse(world.purse());
         }
@@ -90,6 +95,15 @@ class OrderCrashTest {
             world.staff();
             world.pass(5);
         }
+        double byHand = world.answerTrades(coins, items);
+        world.pass(5);
+        for (UUID profile : profiles) {
+            world.switchTo(profile);
+            world.pass(5);
+        }
+        assertEquals(List.of(), world.openTrades(), "every trade is settled");
+        coins -= byHand;
+        byHands += Math.abs(byHand) > 0.1 ? 1 : 0;
         trace.add("orders: " + world.stored());
         assertEquals(List.of(), world.database.orders().movesOfAnyProfile(world.id), "every hand-over is settled");
         assertEquals(items, world.items(), "items");
@@ -156,7 +170,10 @@ class OrderCrashTest {
             OrderWorld.step(world.dbWork);
             return "";
         } else if (dice < 44) {
+            // an economy that is away sometimes doesn't tell the balance either
+            world.balanceThrows = world.economyThrows && random.nextInt(4) == 0;
             OrderWorld.step(world.mainWork);
+            world.balanceThrows = false;
             return "";
         } else if (dice < 52) {
             OrderWorld.step(world.saveWork);
@@ -182,7 +199,9 @@ class OrderCrashTest {
             world.join();
             return "join " + world.home().note + " purse " + world.purse().coins;
         }
-        if (dice < 74) {
+        if (dice < 74 && random.nextBoolean()) {
+            return world.trade(random);
+        } else if (dice < 74) {
             TradeSide side = random.nextBoolean() ? TradeSide.BUY : TradeSide.SELL;
             int amount = 1 + random.nextInt(90);
             double price = 3 + random.nextInt(1500) / 100.0;

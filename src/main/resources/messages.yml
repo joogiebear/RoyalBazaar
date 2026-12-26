@@ -52,6 +52,7 @@ trade:
   returned-while-away: "&aYou got back &f{amount} &aitem(s) from a bazaar sale that didn't go through."
   # the same for coins: the price of a purchase that didn't go through, or the pay for a sale that did
   paid-while-away: "&aYou got &e${amount} &afrom a bazaar trade that finished without you."
+  charged-later: "&eYou paid &f${amount} &efor a bazaar trade that finished without you."
   # {reason} in trade.failed: why a trade was refused
   reasons:
     # the trade goes against the item's trade_mode
@@ -77,6 +78,7 @@ trade:
     # the database step failed after the money or items were taken; they are handed back
     failed-refunded: "The trade didn't go through. Your money has been returned."
     failed-returned: "The trade didn't go through. Your items have been returned."
+    returned-later: "The trade didn't go through. Your items are returned as soon as possible."
     # selling from another plugin's storage (sacks) that no longer holds the items
     storage-changed: "Those items are no longer there. Please try again."
     # a second click while the first trade is still being saved
@@ -86,6 +88,8 @@ trade:
     closed: "The bazaar is closing. Please try again shortly."
     # only on a server with RoyalSkyblock: the player's profile isn't loaded yet
     profile-loading: "Your profile is still loading. Try again in a moment."
+    dead: "You can't trade while you are dead."
+    settling: "Your last trades are still being checked. Try again in a moment."
     # RoyalSkyblock is off, too old or missing, so nobody can tell which profile a player is on
     profiles-closed: "The bazaar is closed right now. Please tell the server staff."
     none-to-sell: "You have none to sell."
@@ -181,6 +185,7 @@ orders:
     # {direction} is into or out
     move-line: "&cHand-over {id} of order #{order} is open: &f{items} items &cand &e${coins} {direction}&c, purse before it &e${purse}&c, on {server}. {state}"
     held: "Staff have to settle it."
+    trade-line: "&cTrade {id}: &f{text}. &cSettle it with &f/bazaar admin order-settle {id} <done|undo>&c: done &e${done}&c, undo &e${undo} &cto the player."
     waiting: "It settles by itself."
     into: "into the order"
     out: "to the player"
