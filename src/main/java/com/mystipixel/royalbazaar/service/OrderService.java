@@ -1047,8 +1047,10 @@ public final class OrderService {
     }
 
     private void settleEarlier(UUID player, Loaded loaded) {
-        db.submit("read open hand-overs of " + player, () -> orders.moves(player, loaded.profile))
-                .whenCompleteAsync((open, failure) -> {
+        db.submit("read open hand-overs of " + player, () -> {
+            orders.seenOn(serverId, player);
+            return orders.moves(player, loaded.profile);
+        }).whenCompleteAsync((open, failure) -> {
                     if (loads.get(player) != loaded) {
                         return;
                     }
@@ -1128,7 +1130,7 @@ public final class OrderService {
     // Null when the purse doesn't tell. It only tells before the player could use it again. The same purse as before
     // proves nothing once the note was saved: they may have spent the coins, or received as many, right after.
     private Boolean coinsMoved(OrderMove row, Loaded loaded, Set<String> note) {
-        if (row.tradedSince() || !loaded.first) {
+        if (row.tradedSince() || row.elsewhere() || !loaded.first) {
             return null;
         }
         double close = vault.smallestCoin() / 2;

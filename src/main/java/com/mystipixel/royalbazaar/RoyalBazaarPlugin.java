@@ -436,7 +436,10 @@ public final class RoyalBazaarPlugin extends JavaPlugin {
 
     // also with orders turned off: what was handed over just before is still followed up, and can be collected
     private void startOrders() {
-        this.orderTask = getServer().getScheduler().runTaskTimer(this, orders::tick, 20L, 20L);
+        this.orderTask = getServer().getScheduler().runTaskTimer(this, () -> {
+            service.tick();
+            orders.tick();
+        }, 20L, 20L);
         if (!orders.enabled()) {
             orderEngine.stop();
             if (orders.problem() != null) {

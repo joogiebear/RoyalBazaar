@@ -24,10 +24,14 @@ public final class ProfileThings implements ProfileRows {
     private final Logger logger;
     // hand-overs this start of the server began: it settles those itself
     private final String run;
+    private final String server;
+    // an older one was cut off, and its server may be gone for good
+    private static final long RECENT_MS = 10 * 60_000;
 
-    public ProfileThings(BazaarDatabase database, String run, Logger logger) {
+    public ProfileThings(BazaarDatabase database, String run, String server, Logger logger) {
         this.database = database;
         this.run = run;
+        this.server = server;
         this.logger = logger;
     }
 
@@ -85,8 +89,8 @@ public final class ProfileThings implements ProfileRows {
         }
         for (OrderStore.OpenMove move : open) {
             if (!move.run().equals(run)) {
-                logger.severe("A crash cut off the hand-over " + move.id() + " of a bazaar order of " + from.player()
-                        + ", and the order has changed profile since, so it can't be told whether it happened. The order"
+                logger.severe("The hand-over " + move.id() + " of a bazaar order of " + from.player()
+                        + " had not finished when the order changed profile, so it can't be told whether it happened. The order"
                         + " now belongs to " + to.player() + (to.scope() == null ? "" : " on profile " + to.scope())
                         + ". Compare with what they have, then use /bazaar admin order-settle "
                         + move.id() + " done, or undo if it did not happen.");
@@ -102,6 +106,11 @@ public final class ProfileThings implements ProfileRows {
             OrderStore.bindOwner(ps, 3, from.player(), profile(from));
             ps.executeUpdate();
         }
+    }
+
+    @Override
+    public boolean openElsewhere(UUID player) throws SQLException {
+        return database.orders().movingElsewhere(server, player, System.currentTimeMillis() - RECENT_MS);
     }
 
     @Override

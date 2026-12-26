@@ -494,6 +494,41 @@ public final class OrderStore {
         }
     }
 
+    /** Notes on every coin hand-over begun on another server that the player has been here since. */
+    public void seenOn(String server, UUID player) throws SQLException {
+        String open = " WHERE player = ? AND server <> ? AND coins > 0 AND elsewhere = 0";
+        try (Connection c = db.dataSource().getConnection();
+             PreparedStatement ps = c.prepareStatement("SELECT 1 FROM rb_order_moves" + open + " LIMIT 1")) {
+            ps.setString(1, player.toString());
+            ps.setString(2, server);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return;
+                }
+            }
+        }
+        db.inTransaction(tx -> {
+            try (PreparedStatement ps = tx.connection().prepareStatement("UPDATE rb_order_moves SET elsewhere = 1" + open)) {
+                ps.setString(1, player.toString());
+                ps.setString(2, server);
+                return ps.executeUpdate();
+            }
+        });
+    }
+
+    /** Whether another server is in the middle of a hand-over with the player. */
+    public boolean movingElsewhere(String server, UUID player, long since) throws SQLException {
+        try (Connection c = db.dataSource().getConnection(); PreparedStatement ps = c.prepareStatement(
+                "SELECT 1 FROM rb_order_moves WHERE player = ? AND server <> ? AND held = 0 AND ts > ? LIMIT 1")) {
+            ps.setString(1, player.toString());
+            ps.setString(2, server);
+            ps.setLong(3, since);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
     public OrderMove move(String id) throws SQLException {
         try (Connection c = db.dataSource().getConnection(); PreparedStatement ps = c.prepareStatement(MOVE + " WHERE o.id = ?")) {
             ps.setString(1, id);
@@ -611,7 +646,7 @@ public final class OrderStore {
             + " o.coins, o.purse, o.ts, o.held, b.item_id, b.side,"
             // a trade of their own right after it, which changed their purse too; what an order traded doesn't
             + " EXISTS (SELECT 1 FROM rb_transactions t WHERE t.player = o.player AND t.ts >= o.ts"
-            + " AND t.ts < o.ts + 60000 AND t.id NOT IN (SELECT log_id FROM rb_orders WHERE player = o.player))"
+            + " AND t.ts < o.ts + 60000 AND t.id NOT IN (SELECT log_id FROM rb_orders WHERE player = o.player)), o.elsewhere"
             + " FROM rb_order_moves o JOIN rb_orders b ON b.id = o.order_id";
 
     private static List<OrderMove> moves(PreparedStatement ps) throws SQLException {
@@ -621,7 +656,7 @@ public final class OrderStore {
                 out.add(new OrderMove(rs.getString(1), rs.getLong(2), UUID.fromString(rs.getString(3)),
                         uuid(rs.getString(4)), rs.getString(5), rs.getString(6), rs.getInt(7) != 0, rs.getInt(8),
                         rs.getDouble(9), rs.getDouble(10), rs.getLong(11), rs.getInt(12) != 0, rs.getString(13),
-                        side(rs.getInt(14)), rs.getInt(15) != 0));
+                        side(rs.getInt(14)), rs.getInt(15) != 0, rs.getInt(16) != 0));
             }
         }
         return out;
@@ -644,7 +679,7 @@ public final class OrderStore {
             try (ResultSet rs = ps.executeQuery()) {
                 return !rs.next() ? null : new OrderMove(id, rs.getLong(1), UUID.fromString(rs.getString(2)),
                         uuid(rs.getString(3)), rs.getString(4), rs.getString(5), rs.getInt(6) != 0, rs.getInt(7),
-                        rs.getDouble(8), rs.getDouble(9), rs.getLong(10), rs.getInt(11) != 0, null, null, false);
+                        rs.getDouble(8), rs.getDouble(9), rs.getLong(10), rs.getInt(11) != 0, null, null, false, false);
             }
         }
     }

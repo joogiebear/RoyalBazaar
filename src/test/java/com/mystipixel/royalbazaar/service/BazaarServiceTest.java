@@ -1442,4 +1442,76 @@ class BazaarServiceTest {
         assertEquals(4, heldCustom());
         assertEquals(4, await(service.sellAll(player, java.util.Map.of(item.id(), 10L))).units(), "fewer held than listed");
     }
+
+    @Test
+    void keptCoinsTheEconomyRefusesStayKept() throws SQLException {
+        UUID first = UUID.randomUUID();
+        onProfile(first);
+        when(vault.deposit(any(), anyDouble())).thenReturn(false);
+        database.addReturns(player.getUniqueId(), List.of(BazaarDatabase.PendingReturn.ofCoins(item.id(), 25, first)));
+        service.deliverReturns(player);
+        for (int i = 0; i < 4; i++) {
+            await(db.submit("wait", () -> null));
+        }
+        verify(vault).deposit(player, 25);      // asked once, not over and over
+        assertEquals(25, keptCoins(first), 1e-9);
+    }
+
+    @Test
+    void coinsTheDatabaseCouldNotKeepAreStoredLater() throws Exception {
+        UUID first = UUID.randomUUID();
+        AtomicReference<UUID> active = onProfile(first);
+        when(vault.deposit(any(), anyDouble())).thenReturn(true);
+        service.keepRetryMillis(0);
+        CompletableFuture<TradeResult> sale = service.sell(player, item.id(), 5);
+        active.set(UUID.randomUUID());
+        sql("ALTER TABLE rb_returns RENAME TO gone");
+        TradeResult result = await(sale);
+        assertTrue(result.ok());
+        await(db.submit("wait for the keep", () -> null));
+        service.tick();
+        await(db.submit("wait for the second attempt", () -> null));
+        sql("ALTER TABLE gone RENAME TO rb_returns");
+        service.close();                        // the last chance
+        await(db.submit("wait for the third attempt", () -> null));
+        assertEquals(result.total(), keptCoins(first), 1e-9);
+        service.tick();
+        await(db.submit("wait for nothing", () -> null));
+        assertEquals(0, keptCoins(first), "stored once");
+    }
+
+    private void sql(String statement) throws Exception {
+        db.submit("test", () -> {
+            try (var c = database.dataSource().getConnection(); var st = c.createStatement()) {
+                return st.executeUpdate(statement);
+            }
+        }).get();
+    }
+
+    @Test
+    void aBuyOfAPlayerWhoDiedMeanwhileIsUndone() {
+        readyToBuy(TradeMode.BOTH);
+        when(vault.deposit(any(), anyDouble())).thenReturn(true);
+        CompletableFuture<TradeResult> trade = service.buy(player, item.id(), 10);
+        when(player.isDead()).thenReturn(true);
+        assertFalse(await(trade).ok());
+        verify(inventory, never()).addItem(any(ItemStack[].class));
+        verify(vault).deposit(eq(player), anyDouble());
+    }
+
+    @Test
+    void returnsWaitUntilADeadPlayerIsBack() throws SQLException {
+        database.addReturns(player.getUniqueId(), List.of(new BazaarDatabase.PendingReturn(item.id(), new byte[]{1}, null)));
+        when(player.isDead()).thenReturn(true);
+        service.deliverReturns(player);
+        await(db.submit("wait", () -> null));
+        when(player.isDead()).thenReturn(false);
+        ItemStack kept = stack(3, customMetadata);
+        try (var stacks = mockStatic(ItemStack.class)) {
+            stacks.when(() -> ItemStack.deserializeBytes(any())).thenReturn(kept);
+            service.deliverReturns(player);
+            await(db.submit("wait for the returns", () -> null));
+        }
+        verify(inventory).addItem(kept);
+    }
 }

@@ -616,7 +616,8 @@ storage:
 Tables: `rb_state` (current prices and freezes), `rb_history` (snapshots for graphs / 24h change),
 `rb_stats` (7-day range and 24h baseline worked out from the snapshots), `rb_transactions` (audit log),
 `rb_lease` (which server runs the market clock), `rb_orders`, `rb_order_items` and `rb_order_moves` (buy and
-sell orders, the items in them, and what is being handed over right now).
+sell orders, the items in them, and what is being handed over right now), `rb_returns` (items and coins waiting for a
+player who left during a trade), `rb_profile_*` (which data has moved to a profile).
 
 ### Several servers, one market
 

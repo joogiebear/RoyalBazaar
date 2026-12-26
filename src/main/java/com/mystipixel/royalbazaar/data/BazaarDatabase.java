@@ -222,6 +222,8 @@ public final class BazaarDatabase {
                 addColumn(c, dialect, "rb_transactions", "profile", "CHAR(36)");
                 // coins kept for a player instead of a stack
                 addColumn(c, dialect, "rb_returns", "coins", "DOUBLE PRECISION NOT NULL DEFAULT 0");
+                addColumn(c, dialect, "rb_returns", "ref", "CHAR(36)");
+                addColumn(c, dialect, "rb_order_moves", "elsewhere", "INTEGER NOT NULL DEFAULT 0");
             }
         });
         if (before < SCHEMA_VERSION) {
@@ -468,10 +470,18 @@ public final class BazaarDatabase {
 
     /** Keeps stacks and coins for a player who is not there to take them. */
     public void addReturns(UUID player, List<PendingReturn> stacks) throws SQLException {
+        addReturns(player, stacks, UUID.randomUUID().toString());
+    }
+
+    /** As above; does nothing when the database already has rows with this {@code ref}. */
+    public void addReturns(UUID player, List<PendingReturn> stacks, String ref) throws SQLException {
         long now = System.currentTimeMillis();
         db.inTransaction(tx -> {
+            if (exists(tx.connection(), "SELECT 1 FROM rb_returns WHERE ref = ?", ref)) {
+                return null;
+            }
             try (PreparedStatement ps = tx.connection().prepareStatement(
-                    "INSERT INTO rb_returns (player, item_id, stack, ts, profile, coins) VALUES (?,?,?,?,?,?)")) {
+                    "INSERT INTO rb_returns (player, item_id, stack, ts, profile, coins, ref) VALUES (?,?,?,?,?,?,?)")) {
                 for (PendingReturn stack : stacks) {
                     ps.setString(1, player.toString());
                     ps.setString(2, stack.itemId());
@@ -479,6 +489,7 @@ public final class BazaarDatabase {
                     ps.setLong(4, now);
                     ps.setString(5, stack.profile() == null ? null : stack.profile().toString());
                     ps.setDouble(6, stack.coins());
+                    ps.setString(7, ref);
                     ps.addBatch();
                 }
                 ps.executeBatch();

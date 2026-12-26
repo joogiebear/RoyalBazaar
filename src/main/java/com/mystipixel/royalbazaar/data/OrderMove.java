@@ -12,9 +12,10 @@ import java.util.UUID;
  * @param place from the player into the order; otherwise from the order to the player
  * @param purse the player's coins before it
  * @param held staff have to say how it ended
+ * @param elsewhere whether the player was on another server since, so their purse now proves nothing
  * @param tradedSince whether the bazaar logged a trade of the player after it, so the purse proves nothing
  */
 public record OrderMove(String id, long orderId, UUID player, UUID profile, String server, String run, boolean place,
                         int items, double coins, double purse, long ts, boolean held, String itemId, TradeSide side,
-                        boolean tradedSince) {
+                        boolean tradedSince, boolean elsewhere) {
 }

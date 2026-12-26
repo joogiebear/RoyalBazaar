@@ -123,7 +123,7 @@ abstract class DatabaseScenarios {
         assertEquals(12.5, moved.get(1).coins(), 1e-9);
     }
 
-    private static final ProfileThings NOBODYS = new ProfileThings(null, "run", java.util.logging.Logger.getLogger("test"));
+    private static final ProfileThings NOBODYS = new ProfileThings(null, "run", "a", java.util.logging.Logger.getLogger("test"));
 
     private void move(ProfileKey from, ProfileKey to, ProfileRows.Why why) throws SQLException {
         a.transactions().inTransaction(tx -> {
@@ -145,7 +145,7 @@ abstract class DatabaseScenarios {
         UUID profile = UUID.randomUUID();
         ProfileKey none = new ProfileKey(player, null);
         ProfileKey own = ProfileKey.of(player, profile);
-        ProfileThings things = new ProfileThings(a, "run", java.util.logging.Logger.getLogger("test"));
+        ProfileThings things = new ProfileThings(a, "run", "a", java.util.logging.Logger.getLogger("test"));
         try (Connection c = a.dataSource().getConnection()) {
             assertFalse(things.anyProfileRows(c));
             assertFalse(things.hasRows(c, none));
@@ -702,4 +702,33 @@ abstract class DatabaseScenarios {
     }
 
     private final java.util.concurrent.atomic.AtomicInteger collected = new java.util.concurrent.atomic.AtomicInteger();
+
+    @Test
+    void returnsStoredOnASecondAttemptAreThereOnce() throws SQLException {
+        UUID player = UUID.randomUUID();
+        List<BazaarDatabase.PendingReturn> rows = List.of(BazaarDatabase.PendingReturn.ofCoins("minecraft:wheat", 5, null),
+                new BazaarDatabase.PendingReturn("minecraft:wheat", new byte[]{1}, null));
+        String ref = UUID.randomUUID().toString();
+        a.addReturns(player, rows, ref);
+        b.addReturns(player, rows, ref);
+        assertEquals(2, a.takeReturns(player, null, stack -> { }).size());
+    }
+
+    @Test
+    void aHandOverOnAnotherServerIsSeen() throws SQLException {
+        UUID player = UUID.randomUUID();
+        long id = buyOrder(player, null, "e1", 11, 5);
+        a.orders().cancel(id, player, null);
+        a.orders().collect(id, player, null, move("e2", 0, 7));
+        long since = System.currentTimeMillis() - 60_000;
+        assertFalse(a.orders().movingElsewhere("one", player, since));
+        assertTrue(b.orders().movingElsewhere("two", player, since));
+        assertFalse(b.orders().movingElsewhere("two", player, System.currentTimeMillis() + 60_000));
+        a.orders().seenOn("one", player);
+        assertFalse(a.orders().move("e2").elsewhere());
+        b.orders().seenOn("two", player);
+        assertTrue(a.orders().move("e2").elsewhere());
+        a.orders().hold("e2");
+        assertFalse(b.orders().movingElsewhere("two", player, since), "staff have it already");
+    }
 }

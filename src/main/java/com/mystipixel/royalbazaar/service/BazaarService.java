@@ -43,6 +43,7 @@ import java.util.function.BiFunction;
 import java.util.function.LongConsumer;
 import java.util.function.LongFunction;
 import java.util.function.Supplier;
+import java.util.function.Predicate;
 import java.util.function.ToDoubleFunction;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -83,6 +84,9 @@ public final class BazaarService {
     // removals other plugins' storages haven't answered yet; main thread, also the lock for stopped
     private final Set<StorageTake> storageTakes = new HashSet<>();
     private boolean stopped;
+    private long keepRetryMillis = 5_000;
+    // main thread
+    private final List<Unkept> unkept = new ArrayList<>();
     private long storageTimeoutMillis = 30_000;
 
     public BazaarService(MarketManager market, BazaarDatabase database, DbExecutor db, PriceRefresher prices,
@@ -257,6 +261,7 @@ public final class BazaarService {
     /** Refuses new trades; trades already started still finish. For onDisable. */
     public void close() {
         closed = true;
+        retryKeeping(job -> true);
     }
 
     /**
@@ -430,6 +435,12 @@ public final class BazaarService {
         return now != null && profiles.isOn(now.getUniqueId(), profile) ? now : null;
     }
 
+    // as above, for handing over items: what a dead player is given is gone once they respawn
+    private Player receiving(Player player, UUID profile) {
+        Player now = live(player, profile);
+        return now == null || now.isDead() ? null : now;
+    }
+
     // null when the player may start a trade, which then holds their busy slot
     private TradeResult refuseStart(Player player, TradeSide side, String itemId) {
         if (closed) {
@@ -551,7 +562,7 @@ public final class BazaarService {
                     messages.get("trade.reasons.failed-refunded", "The trade didn't go through. Your money has been returned.")));
         }
         prices.accept(outcome.row());
-        Player buyer = live(player, profile);
+        Player buyer = receiving(player, profile);
         if (buyer == null) {
             // an inventory they no longer hold isn't saved again, so take the trade back instead of delivering
             return undo(curve, TradeSide.BUY, qty, outcome.logId()).thenApply(ignored -> {
@@ -1160,7 +1171,7 @@ public final class BazaarService {
     }
 
     private void giveBack(Player seller, UUID profile, List<ItemStack> taken, String itemId) {
-        Player player = live(seller, profile);
+        Player player = receiving(seller, profile);
         // someone who left and rejoined, or switched profile, may hold another inventory than the one taken from
         if (player == null) {
             keepForLater(seller, profile, taken, itemId);
@@ -1185,46 +1196,95 @@ public final class BazaarService {
 
     // Coins and stacks of one trade or one delivery, so all of one profile.
     private void keepRows(Player seller, List<BazaarDatabase.PendingReturn> stacks, String what) {
+        keep(new Unkept(seller, stacks, what, UUID.randomUUID().toString(), true, 0));
+    }
+
+    /**
+     * Coins and stacks that belong in the database until their owner can take them.
+     *
+     * @param ref the same for every attempt, so one that was stored after all isn't stored twice
+     * @param deliver whether to look at once if the owner is there to take them
+     */
+    private record Unkept(Player seller, List<BazaarDatabase.PendingReturn> rows, String what, String ref,
+                          boolean deliver, long retryAt) {
+    }
+
+    // main thread
+    private void keep(Unkept job) {
+        Player seller = job.seller();
         UUID owner = seller.getUniqueId();
         // after they left a coop, whatever still comes in for it belongs where the rest of their things went
-        Profiles.Owner now = profiles.whereNow(owner, stacks.getFirst().profile());
-        List<BazaarDatabase.PendingReturn> kept = stacks.stream().map(row ->
+        Profiles.Owner now = profiles.whereNow(owner, job.rows().getFirst().profile());
+        List<BazaarDatabase.PendingReturn> kept = job.rows().stream().map(row ->
                 new BazaarDatabase.PendingReturn(row.itemId(), row.stack(), now.profile(), row.coins())).toList();
         try {
             db.submit("keep returns for " + now.player(), () -> {
-                database.addReturns(now.player(), kept);
+                database.addReturns(now.player(), kept, job.ref());
                 return null;
-            }).whenComplete((ignored, failure) -> {
+            }).whenCompleteAsync((ignored, failure) -> {
                 if (failure != null) {
-                    logger.log(Level.SEVERE, "Could not return " + what + " to " + seller.getName()
-                            + " (" + owner + "), who left while a bazaar sale was refused. Give them back by hand.", failure);
-                } else {
-                    // the readable record of what was kept, should the stored stacks later be lost or unreadable
-                    logger.info("Keeping " + what + " from a bazaar trade of " + seller.getName() + " (" + owner + ") for "
-                            + now.player() + (now.profile() == null ? "" : " on profile " + now.profile())
-                            + ": they had left before it was done.");
+                    notKept(job, failure);
+                    return;
                 }
-            }).thenRunAsync(() -> {
+                // the readable record of what was kept, should the stored stacks later be lost or unreadable
+                logger.info("Keeping " + job.what() + " from a bazaar trade of " + seller.getName() + " (" + owner + ") for "
+                        + now.player() + (now.profile() == null ? "" : " on profile " + now.profile())
+                        + ": they could not take it when it was done.");
                 // they may have come back while this was being written
-                Player back = closed ? null : seller.getServer().getPlayer(now.player());
+                Player back = closed || !job.deliver() ? null : seller.getServer().getPlayer(now.player());
                 if (back != null) {
                     deliverReturns(back);
                 }
             }, db.mainThread());
         } catch (RuntimeException closing) {
-            logger.log(Level.SEVERE, "Could not return " + what + " to " + seller.getName()
-                    + " (" + owner + "), who left while a bazaar sale was refused. Give them back by hand.", closing);
+            notKept(job, closing);
         }
+    }
+
+    private void notKept(Unkept job, Throwable failure) {
+        String whose = job.what() + " from a bazaar trade of " + job.seller().getName() + " (" + job.seller().getUniqueId() + ")";
+        if (!closed) {
+            logger.log(Level.WARNING, "Could not store " + whose + " yet; trying again.", failure);
+            unkept.add(new Unkept(job.seller(), job.rows(), job.what(), job.ref(), job.deliver(),
+                    System.currentTimeMillis() + keepRetryMillis));
+            return;
+        }
+        StringBuilder data = new StringBuilder();
+        for (BazaarDatabase.PendingReturn row : job.rows()) {
+            data.append("\n  ").append(row.itemId()).append(": ").append(row.coins() > 0 ? row.coins() + " coins"
+                    : Base64.getEncoder().encodeToString(row.stack()));
+        }
+        logger.log(Level.SEVERE, "Could not store " + whose + " before the bazaar closed. Give it back by hand"
+                + (job.rows().getFirst().profile() == null ? "" : ", on profile " + job.rows().getFirst().profile())
+                + ":" + data, failure);
+    }
+
+    void keepRetryMillis(long millis) {
+        keepRetryMillis = millis;
+    }
+
+    /** Stores what the database refused earlier. Every second, on the main thread. */
+    public void tick() {
+        long now = System.currentTimeMillis();
+        retryKeeping(job -> job.retryAt() <= now);
+    }
+
+    private void retryKeeping(Predicate<Unkept> due) {
+        List<Unkept> jobs = unkept.stream().filter(due).toList();
+        unkept.removeAll(jobs);
+        jobs.forEach(this::keep);
     }
 
     /**
      * Hands over the items and coins kept for a player whose trade finished after they left: those from the
-     * profile they are on now. Does nothing while their profile is still loading. Completes on the main thread; if
+     * profile they are on now. Does nothing while they are dead or their profile is still loading. Completes on the main thread; if
      * they have left again or switched by then, everything is kept for later.
      */
     public void deliverReturns(Player player) {
         UUID owner = player.getUniqueId();
-        if (profiles.notReady(owner)) {
+        // a dead player gets them after respawning; while a store is being tried again, some may already be there
+        if (player.isDead() || profiles.notReady(owner)
+                || unkept.stream().anyMatch(job -> job.seller().getUniqueId().equals(owner))) {
             return;
         }
         UUID profile = profiles.active(owner);
@@ -1245,7 +1305,7 @@ public final class BazaarService {
                     if (stacks.isEmpty()) {
                         return null;
                     }
-                    Player current = live(player, profile);
+                    Player current = receiving(player, profile);
                     List<ItemStack> items = new ArrayList<>();
                     List<BazaarDatabase.PendingReturn> readable = new ArrayList<>();
                     double coins = 0;
@@ -1274,7 +1334,7 @@ public final class BazaarService {
                         return null;
                     }
                     if (coins > 0) {
-                        payKept(current, coins);
+                        payKept(current, coins, stacks.stream().filter(stack -> stack.coins() > 0).toList());
                     }
                     if (items.isEmpty()) {
                         return null;
@@ -1296,16 +1356,19 @@ public final class BazaarService {
                 }, db.mainThread());
     }
 
-    private void payKept(Player player, double coins) {
-        boolean paid = false;
+    private void payKept(Player player, double coins, List<BazaarDatabase.PendingReturn> rows) {
+        boolean paid;
         try {
             paid = vault.deposit(player, coins);
         } catch (RuntimeException | LinkageError unclear) {
-            logger.log(Level.SEVERE, "The economy failed on " + coins + " coins", unclear);
+            logger.log(Level.SEVERE, "The economy failed while paying " + player.getName() + " (" + player.getUniqueId() + ") "
+                    + coins + " coins kept from a bazaar trade. If they did not arrive, pay them by hand.", unclear);
+            return;
         }
         if (!paid) {
-            logger.severe("Could not pay " + player.getName() + " (" + player.getUniqueId() + ") " + coins
-                    + " coins kept from a bazaar trade. Pay them by hand.");
+            logger.warning("The economy refused " + coins + " coins kept for " + player.getName() + " (" + player.getUniqueId()
+                    + ") from a bazaar trade. They stay kept until the player joins again or changes profile.");
+            keep(new Unkept(player, rows, coins + " coins", UUID.randomUUID().toString(), false, 0));
             return;
         }
         logger.info("Paid " + player.getName() + " " + coins + " coins kept from a bazaar trade they had left.");

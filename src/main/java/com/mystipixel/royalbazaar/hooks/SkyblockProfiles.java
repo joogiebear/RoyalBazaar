@@ -85,7 +85,7 @@ public final class SkyblockProfiles implements Profiles, SavedNotes, Listener {
                ProfileScope.Builder builder, Skyblock skyblock) throws SQLException, IOException {
         this.orders = orderService;
         this.scope = builder.skyblock(new Watched(skyblock, orderService))
-                .rows(new ProfileThings(database, orderService.run(), plugin.getLogger()), database.transactions(), db,
+                .rows(new ProfileThings(database, orderService.run(), serverId, plugin.getLogger()), database.transactions(), db,
                         "rb", serverId)
                 .listener(new FromScope()).build();
         scope.start();

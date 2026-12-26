@@ -473,7 +473,7 @@ final class OrderWorld {
     /** The player left a coop: what they had on it goes to the profile they are on now, as ProfileScope does it. */
     void payOut(UUID from, UUID to) {
         orders.changingHands(id, from);
-        var things = new com.mystipixel.royalbazaar.data.ProfileThings(database, orders.run(), LOG);
+        var things = new com.mystipixel.royalbazaar.data.ProfileThings(database, orders.run(), serverId, LOG);
         dbWork.add(() -> {
             try {
                 database.transactions().inTransaction(tx -> {

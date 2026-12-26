@@ -268,4 +268,40 @@ class OrderRecoveryTest {
         assertEquals(40, world.held());
         world.database.close();
     }
+
+    @Test
+    void aHandOverSeenFromTwoServersIsLeftToStaff() throws Exception {
+        OrderWorld world = new OrderWorld(dir, false);
+        world.home().coins = 1000;
+        world.savePurse(world.home());
+        world.join();
+        world.drain();
+        world.orders.place(world.player, TradeSide.BUY, OrderWorld.WHEAT, 10, 5);
+        world.drain();
+        world.pass(5);
+        double coins = world.coins();
+        world.home().disk = OrderWorld.snapshot(world.home());
+        world.failSaves = true;
+        world.orders.cancel(world.player, world.stored().getFirst().id());
+        world.drain();                                  // the economy has the refund, the inventory's note is not saved
+        world.savePurse(world.home());
+        assertEquals(1, world.database.orders().movesOfAnyProfile(world.id).size());
+        world.crashOnly("one");
+        world.failSaves = false;
+        world.use("two");
+        world.at = "two";
+        world.join();
+        world.drain();
+        world.income(-50);                            
+        world.savePurse(world.home());
+        world.hop("one");
+        world.drain();
+        world.pass(5);
+        assertTrue(world.stored().getFirst().checking(), "the purse proves nothing any more");
+        world.orders.settleByStaff(mock(org.bukkit.command.CommandSender.class),
+                world.database.orders().movesOfAnyProfile(world.id).getFirst().id(), true, false);
+        world.drain();
+        assertEquals(coins, world.coins(), 0.01);
+        world.database.close();
+    }
 }
