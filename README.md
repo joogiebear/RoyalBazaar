@@ -744,7 +744,7 @@ Java 21, Maven. Versioning is `year.week.revision` (e.g. `2026.28.0`), matching 
 ### Upgrading
 
 Back up the database first: once this version has opened it, older versions refuse to start on it. Servers that share
-one database are updated together.
+one database are all stopped first and then updated together.
 
 The database is upgraded in place on first start: existing prices are kept, and `rb_state` gains
 `frozen` and `version` columns. `engine.flush-interval-seconds` is no longer used (a trade is written
