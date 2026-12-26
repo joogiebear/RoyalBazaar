@@ -35,9 +35,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -224,8 +221,9 @@ public final class OrderService {
     public CompletableFuture<List<Order>> list(Player player) {
         UUID id = player.getUniqueId();
         UUID profile = profiles.active(id);
-        if (profile == null && profiles.used()) {
-            refuse(player, messages.get("orders.loading", "Your orders are still loading. Try again in a moment."));
+        String wait = bazaar.notReady(id);
+        if (wait != null) {
+            refuse(player, wait);
             return CompletableFuture.completedFuture(null);
         }
         return db.submit("read orders of " + id, () -> orders.of(id, profile))
@@ -234,7 +232,7 @@ public final class OrderService {
                         refuse(player, messages.get("orders.failed", "Could not read your orders. Please try again."));
                         return null;
                     }
-                    return found;
+                    return profiles.isOn(id, profile) ? found : null;
                 }, db.mainThread());
     }
 
@@ -413,6 +411,10 @@ public final class OrderService {
         if (item.frozen()) {
             return refused(player, messages.get("trade.reasons.frozen", "This item is temporarily frozen."));
         }
+        String wait = bazaar.notReady(player.getUniqueId());
+        if (wait != null) {
+            return refused(player, wait);
+        }
         if (!bazaar.mayTrade(player, side, itemId)) {
             return CompletableFuture.completedFuture(false);
         }
@@ -499,7 +501,7 @@ public final class OrderService {
             if (!paid) {
                 return undo(move, player, messages.get("trade.reasons.payment-failed", "Payment failed."));
             }
-            guard.observeOrder(now, "order", itemId, move.coins, false);
+            guard.observeOrder(now, move.profile, "order", itemId, move.coins, false);
         } else {
             List<ItemStack> taken = new ArrayList<>();
             ItemStack[] rest = bazaar.reserveItems(now.getInventory().getStorageContents(), itemId, amount, 0, taken);
@@ -686,7 +688,7 @@ public final class OrderService {
             now.getInventory().setStorageContents(inventory);
         }
         moved(move);
-        report(now, order, items, coins);
+        report(now, move.profile, order, items, coins);
         Map<String, String> values = Map.of("items", String.format("%,d", items), "item", bazaar.displayName(order.itemId()),
                 "coins", bazaar.formatTotal(coins));
         if (coins <= 0) {
@@ -704,15 +706,15 @@ public final class OrderService {
     }
 
     // other plugins hear of a trade when the player gets what they traded for: they may not have been online before
-    private void report(Player player, Order before, int items, double coins) {
+    private void report(Player player, UUID profile, Order before, int items, double coins) {
         boolean buy = before.side() == TradeSide.BUY;
         if (coins > 0) {
-            guard.observeOrder(player, buy ? "order-refund" : "order-sale", before.itemId(), coins, true);
+            guard.observeOrder(player, profile, buy ? "order-refund" : "order-sale", before.itemId(), coins, true);
         }
         if (buy && items > 0) {
-            bazaar.tell(player, TradeSide.BUY, before.itemId(), items, before.traded() / before.filled() * items);
+            bazaar.tell(player, profile, TradeSide.BUY, before.itemId(), items, before.traded() / before.filled() * items);
         } else if (!buy && coins > 0 && before.filled() > before.reported()) {
-            bazaar.tell(player, TradeSide.SELL, before.itemId(), before.filled() - before.reported(), coins);
+            bazaar.tell(player, profile, TradeSide.SELL, before.itemId(), before.filled() - before.reported(), coins);
         }
     }
 
@@ -771,9 +773,11 @@ public final class OrderService {
     private Loaded start(Player player) {
         UUID id = player.getUniqueId();
         Loaded loaded = loads.get(id);
-        String reason = null;
+        String reason = bazaar.notReady(id);
         if (closed) {
             reason = messages.get("trade.reasons.closed", "The bazaar is closing. Please try again shortly.");
+        } else if (reason != null) {
+            // told below
         } else if (loaded == null || !loaded.ready || !Objects.equals(loaded.profile, profiles.active(id))) {
             reason = messages.get("orders.loading", "Your orders are still loading. Try again in a moment.");
         } else if (player.isDead()) {
@@ -815,7 +819,7 @@ public final class OrderService {
 
     private Player present(UUID player, UUID profile) {
         Player now = server.getPlayer(player);
-        return now != null && Objects.equals(profile, profiles.active(player)) ? now : null;
+        return now != null && profiles.isOn(player, profile) ? now : null;
     }
 
     private boolean purseChanged(Player player, Move move) {
@@ -965,8 +969,13 @@ public final class OrderService {
         return notes.write(move.player, String.join(",", ids));
     }
 
+    // the note goes with the inventory, also while something else of that profile is being moved
+    private boolean holding(UUID player, UUID profile) {
+        return server.getPlayer(player) != null && profiles.isHolding(player, profile);
+    }
+
     private void unmark(Move move) {
-        String note = present(move.player, move.profile) == null ? null : notes.read(move.player);
+        String note = holding(move.player, move.profile) ? notes.read(move.player) : null;
         if (note != null) {
             Set<String> ids = ids(note);
             if (ids.remove(move.id)) {
@@ -1004,7 +1013,7 @@ public final class OrderService {
                 byPlayer.remove(id);
             }
         }
-        UUID profile = profiles.active(id);
+        UUID profile = profiles.holding(id);
         String note = profile == null && profiles.used() || !notes.supported() ? null : notes.read(id);
         if (note == null) {
             loads.remove(id);
@@ -1038,8 +1047,10 @@ public final class OrderService {
     }
 
     private void settleEarlier(UUID player, Loaded loaded) {
-        db.submit("read open hand-overs of " + player, () -> orders.moves(player, loaded.profile))
-                .whenCompleteAsync((open, failure) -> {
+        db.submit("read open hand-overs of " + player, () -> {
+            orders.seenOn(serverId, player);
+            return orders.moves(player, loaded.profile);
+        }).whenCompleteAsync((open, failure) -> {
                     if (loads.get(player) != loaded) {
                         return;
                     }
@@ -1109,7 +1120,7 @@ public final class OrderService {
             if (loads.get(player) != loaded) {
                 return;
             }
-            if (has.retainAll(stay) && present(player, loaded.profile) != null) {
+            if (has.retainAll(stay) && holding(player, loaded.profile)) {
                 notes.write(player, String.join(",", has));
             }
             loaded.ready = true;
@@ -1119,7 +1130,7 @@ public final class OrderService {
     // Null when the purse doesn't tell. It only tells before the player could use it again. The same purse as before
     // proves nothing once the note was saved: they may have spent the coins, or received as many, right after.
     private Boolean coinsMoved(OrderMove row, Loaded loaded, Set<String> note) {
-        if (row.tradedSince() || !loaded.first) {
+        if (row.tradedSince() || row.elsewhere() || !loaded.first) {
             return null;
         }
         double close = vault.smallestCoin() / 2;
@@ -1132,48 +1143,28 @@ public final class OrderService {
 
     // ---- profiles
 
-    /** A former coop member's things went to another profile, or to another member: their orders go along. */
-    public void moved(UUID from, UUID fromProfile, UUID to, UUID toProfile) {
+    /**
+     * A former coop member's things are about to go to another profile, or to another member, their inventory
+     * included. Call it before their orders are moved: what this process still does with them is finished first.
+     */
+    public void changingHands(UUID player, UUID profile) {
         for (Move move : List.copyOf(byId.values())) {
-            if (!move.player.equals(from) || !fromProfile.equals(move.profile)) {
+            if (!move.player.equals(player) || !profile.equals(move.profile)) {
                 continue;
             }
             if (!move.moved()) {
                 move.aborted = true;
-            } else if (!move.settling) {
-                // it happened, and the inventory it is in has just been handed on whole
+            } else {
+                // it happened, and the inventory it is in is handed on whole
                 end(move);
                 write("settle hand-over " + move.id, settling(move.id, true, true), done -> { });
             }
         }
-        await(write("move orders of " + from, () -> orders.transfer(from, fromProfile, to, toProfile), open -> {
-            for (String id : open) {
-                if (!byId.containsKey(id)) {
-                    logger.severe("A crash cut off a hand-over of a bazaar order of " + from + ", and their profile " + fromProfile
-                            + " is gone, so it can't be told whether it happened. The order now belongs to " + to
-                            + ". Compare with what they have, then use " + settleCommand(id) + ".");
-                }
-            }
-        }));
     }
 
-    /** What a player had on a profile is gone for good: they deleted it, or nobody claimed it after they left. */
-    public void deleted(UUID profile, UUID member) {
-        await(write("delete orders of " + member, () -> orders.deleteMember(profile, member), deleted -> { }));
-    }
-
-    // RoyalSkyblock forgets about the change right after its event, so give the database a moment to have it first
-    private void await(CompletableFuture<?> work) {
-        if (!config.ordersEnabled()) {
-            return;
-        }
-        try {
-            work.get(2, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (ExecutionException | TimeoutException goesOn) {
-            // it is tried again until it is done
-        }
+    /** This start of the server, as the hand-overs it begins name it. */
+    public String run() {
+        return run;
     }
 
     // ---- telling players
@@ -1186,7 +1177,7 @@ public final class OrderService {
         reader.submit("look for ended orders", orders::untold).thenAcceptAsync(ended -> {
             for (Order order : ended) {
                 Loaded loaded = loads.get(order.player());
-                if (loaded == null || !Objects.equals(loaded.profile, order.profile())) {
+                if (loaded == null || !loaded.ready || !profiles.isOn(order.player(), order.profile())) {
                     continue;
                 }
                 reader.submit("mark order " + order.id(), () -> orders.tell(order.id())).thenAcceptAsync(first -> {
@@ -1255,9 +1246,9 @@ public final class OrderService {
     /** Gives an order to the profile a player is on now. */
     public void giveByStaff(CommandSender staff, long orderId, Player to) {
         UUID profile = profiles.active(to.getUniqueId());
-        if (profile == null && profiles.used()) {
-            messages.send(staff, "orders.admin.not-given", "&cOrder {id} was not moved: it doesn't exist, or it is still being handed over.",
-                    Map.of("id", String.valueOf(orderId)));
+        if (profiles.notReady(to.getUniqueId()) || profiles.ironman(to.getUniqueId())) {
+            messages.send(staff, "orders.admin.no-profile", "&c{player} is not on a profile that can get orders right now.",
+                    Map.of("player", to.getName()));
             return;
         }
         db.submit("give order " + orderId, () -> orders.give(orderId, to.getUniqueId(), profile)).handleAsync((done, failure) -> {

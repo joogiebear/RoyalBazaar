@@ -38,7 +38,7 @@ class SqliteDatabaseTest extends DatabaseScenarios {
             assertEquals(16, row.midYesterday(), 1e-9);
             assertFalse(row.frozen());
             assertEquals(0, row.version());
-            assertTrue(upgraded.trade(WHEAT, com.mystipixel.royalbazaar.market.TradeSide.BUY, 1, 17.5, PLAYER, 18).ok());
+            assertTrue(upgraded.trade(WHEAT, com.mystipixel.royalbazaar.market.TradeSide.BUY, 1, 17.5, PLAYER, null, 18).ok());
         } finally {
             upgraded.close();
         }
@@ -79,8 +79,8 @@ class SqliteDatabaseTest extends DatabaseScenarios {
         }
         a = open();
         b = open();
-        var kept = a.takeReturns(seller, java.util.UUID.randomUUID(), stack -> { });
-        assertEquals(1, kept.size(), "any profile gets what was kept before profiles were recorded");
+        var kept = a.takeReturns(seller, null, stack -> { });
+        assertEquals(1, kept.size());
         assertNull(kept.getFirst().profile());
     }
 

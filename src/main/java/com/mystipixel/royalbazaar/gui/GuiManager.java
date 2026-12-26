@@ -317,12 +317,12 @@ public final class GuiManager {
     /** Reads the player's newest trades, then opens them unless the player has opened something else since. */
     public void openHistory(Player player) {
         OpenView from = viewOf(player);
-        service.history(player.getUniqueId(), HISTORY_LENGTH, 0).whenComplete((trades, failure) -> {
+        service.ownHistory(player, HISTORY_LENGTH).whenComplete((trades, failure) -> {
             if (failure != null) {
                 messages.send(player, "history.failed", "&cCould not read your trades. Please try again.");
                 return;
             }
-            if (nothingElse(player, from)) {
+            if (trades != null && nothingElse(player, from)) {
                 openHistory(player, trades, 1);
             }
         });

@@ -43,7 +43,7 @@ import java.util.logging.Logger;
  */
 public final class BazaarDatabase {
 
-    static final int SCHEMA_VERSION = 5;
+    static final int SCHEMA_VERSION = 6;
     static final String OLD_PROPERTIES = "useSSL=false";
     static final String DEFAULT_PROPERTIES = "useSSL=false&allowPublicKeyRetrieval=true";
     private static final long HOUR_MS = 60L * 60L * 1000L;
@@ -147,6 +147,11 @@ public final class BazaarDatabase {
         return db.dialect() == Dialect.MYSQL;
     }
 
+    /** For moves of rows between profiles. */
+    public TxRunner transactions() {
+        return db;
+    }
+
     public DataSource dataSource() {
         return pool;
     }
@@ -212,6 +217,13 @@ public final class BazaarDatabase {
             }
             if (from < 5) {
                 OrderStore.createTables(c, dialect);
+            }
+            if (from < 6) {
+                addColumn(c, dialect, "rb_transactions", "profile", "CHAR(36)");
+                // coins kept for a player instead of a stack
+                addColumn(c, dialect, "rb_returns", "coins", "DOUBLE PRECISION NOT NULL DEFAULT 0");
+                addColumn(c, dialect, "rb_returns", "ref", "CHAR(36)");
+                addColumn(c, dialect, "rb_order_moves", "elsewhere", "INTEGER NOT NULL DEFAULT 0");
             }
         });
         if (before < SCHEMA_VERSION) {
@@ -364,10 +376,11 @@ public final class BazaarDatabase {
      * Applies a trade's market impact and logs it, priced from the row as it is now. The caller has already
      * moved the money or items at {@code quotedMid}; the trade is refused when the price has since moved by
      * more than half the spread, which keeps a stale quote from ever beating the spread. {@code curve} is the
-     * one the trade was quoted on, so its spread is the player's own after any mayor perk.
+     * one the trade was quoted on, so its spread is the player's own after any mayor perk. {@code profile} is the
+     * one the player trades on, or null.
      */
-    public TradeOutcome trade(Curve curve, TradeSide side, long qty, double quotedMid, UUID player, double total)
-            throws SQLException {
+    public TradeOutcome trade(Curve curve, TradeSide side, long qty, double quotedMid, UUID player, UUID profile,
+                              double total) throws SQLException {
         long now = System.currentTimeMillis();
         return db.inTransaction(tx -> {
             StateRow row = lockedRow(tx, curve.stateId());
@@ -385,7 +398,7 @@ public final class BazaarDatabase {
                     ? PricingEngine.midAfterBuy(curve, fresh, qty)
                     : PricingEngine.midAfterSell(curve, fresh, qty);
             StateRow written = writeMid(tx, row, curve.toStored(after), now);
-            long logId = log(tx, player, curve.id(), side, qty, after, total, now);
+            long logId = log(tx, player, profile, curve.id(), side, qty, after, total, now);
             return new TradeOutcome(TradeOutcome.Status.OK, written, logId);
         });
     }
@@ -418,10 +431,10 @@ public final class BazaarDatabase {
         });
     }
 
-    static long log(Tx tx, UUID player, String itemId, TradeSide side, long qty, double unitMid,
-                            double total, long ts) throws SQLException {
-        String sql = "INSERT INTO rb_transactions (ts, player, item_id, side, quantity, unit_mid, total)"
-                + " VALUES (?,?,?,?,?,?,?)";
+    static long log(Tx tx, UUID player, UUID profile, String itemId, TradeSide side, long qty, double unitMid,
+                    double total, long ts) throws SQLException {
+        String sql = "INSERT INTO rb_transactions (ts, player, item_id, side, quantity, unit_mid, total, profile)"
+                + " VALUES (?,?,?,?,?,?,?,?)";
         try (PreparedStatement ps = tx.connection().prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
             ps.setLong(1, ts);
             ps.setString(2, player.toString());
@@ -430,6 +443,7 @@ public final class BazaarDatabase {
             ps.setLong(5, qty);
             ps.setDouble(6, unitMid);
             ps.setDouble(7, total);
+            ps.setString(8, profile == null ? null : profile.toString());
             ps.executeUpdate();
             try (ResultSet keys = ps.getGeneratedKeys()) {
                 return keys.next() ? keys.getLong(1) : 0;
@@ -438,24 +452,44 @@ public final class BazaarDatabase {
     }
 
     /**
-     * One stack waiting to go back to a seller who left while their sale was refused. {@code profile} is the
-     * profile it was taken from, or null when that is not known or there are none.
+     * One stack, or an amount of coins, waiting for a player who left or changed profile during a trade.
+     * {@code profile} is the profile the trade began on, or null when that is not known or there are none.
      */
-    public record PendingReturn(String itemId, byte[] stack, UUID profile) {
+    public record PendingReturn(String itemId, byte[] stack, UUID profile, double coins) {
+
+        private static final byte[] NO_STACK = {};
+
+        public PendingReturn(String itemId, byte[] stack, UUID profile) {
+            this(itemId, stack, profile, 0);
+        }
+
+        public static PendingReturn ofCoins(String itemId, double coins, UUID profile) {
+            return new PendingReturn(itemId, NO_STACK, profile, coins);
+        }
     }
 
-    /** Keeps stacks for a player who is not online to take them back. */
+    /** Keeps stacks and coins for a player who is not there to take them. */
     public void addReturns(UUID player, List<PendingReturn> stacks) throws SQLException {
+        addReturns(player, stacks, UUID.randomUUID().toString());
+    }
+
+    /** As above; does nothing when the database already has rows with this {@code ref}. */
+    public void addReturns(UUID player, List<PendingReturn> stacks, String ref) throws SQLException {
         long now = System.currentTimeMillis();
         db.inTransaction(tx -> {
+            if (exists(tx.connection(), "SELECT 1 FROM rb_returns WHERE ref = ?", ref)) {
+                return null;
+            }
             try (PreparedStatement ps = tx.connection().prepareStatement(
-                    "INSERT INTO rb_returns (player, item_id, stack, ts, profile) VALUES (?,?,?,?,?)")) {
+                    "INSERT INTO rb_returns (player, item_id, stack, ts, profile, coins, ref) VALUES (?,?,?,?,?,?,?)")) {
                 for (PendingReturn stack : stacks) {
                     ps.setString(1, player.toString());
                     ps.setString(2, stack.itemId());
                     ps.setBytes(3, stack.stack());
                     ps.setLong(4, now);
                     ps.setString(5, stack.profile() == null ? null : stack.profile().toString());
+                    ps.setDouble(6, stack.coins());
+                    ps.setString(7, ref);
                     ps.addBatch();
                 }
                 ps.executeBatch();
@@ -465,26 +499,9 @@ public final class BazaarDatabase {
     }
 
     /**
-     * Moves what is kept for {@code from}'s profile {@code fromProfile} to another player or profile. Doing it
-     * again changes nothing.
-     */
-    public int moveReturns(UUID from, UUID fromProfile, UUID to, UUID toProfile) throws SQLException {
-        return db.inTransaction(tx -> {
-            try (PreparedStatement ps = tx.connection().prepareStatement(
-                    "UPDATE rb_returns SET player = ?, profile = ? WHERE player = ? AND profile = ?")) {
-                ps.setString(1, to.toString());
-                ps.setString(2, toProfile.toString());
-                ps.setString(3, from.toString());
-                ps.setString(4, fromProfile.toString());
-                return ps.executeUpdate();
-            }
-        });
-    }
-
-    /**
-     * Removes and returns what is kept for a player, in one transaction, so with servers sharing the
-     * database only one of them hands the stacks over. {@code beforeRemoval} sees each stack before the
-     * removal commits. With {@code profile} given, stacks of the player's other profiles stay; null takes all.
+     * Removes and returns what is kept for a player on one profile, in one transaction, so with servers sharing
+     * the database only one of them hands it over. {@code beforeRemoval} sees each stack before the removal
+     * commits. Null takes what belongs to no profile.
      */
     public List<PendingReturn> takeReturns(UUID player, UUID profile, Consumer<PendingReturn> beforeRemoval)
             throws SQLException {
@@ -493,8 +510,8 @@ public final class BazaarDatabase {
             List<Long> ids = new ArrayList<>();
             String lock = db.dialect().forUpdate();
             try (PreparedStatement ps = tx.connection().prepareStatement(
-                    "SELECT id, item_id, stack, profile FROM rb_returns WHERE player = ?"
-                            + (profile == null ? "" : " AND (profile IS NULL OR profile = ?)") + " ORDER BY id" + lock)) {
+                    "SELECT id, item_id, stack, coins FROM rb_returns WHERE player = ?"
+                            + (profile == null ? " AND profile IS NULL" : " AND profile = ?") + " ORDER BY id" + lock)) {
                 ps.setString(1, player.toString());
                 if (profile != null) {
                     ps.setString(2, profile.toString());
@@ -502,8 +519,7 @@ public final class BazaarDatabase {
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
                         ids.add(rs.getLong(1));
-                        String of = rs.getString(4);
-                        out.add(new PendingReturn(rs.getString(2), rs.getBytes(3), of == null ? null : UUID.fromString(of)));
+                        out.add(new PendingReturn(rs.getString(2), rs.getBytes(3), profile, rs.getDouble(4)));
                     }
                 }
             }
@@ -818,19 +834,53 @@ public final class BazaarDatabase {
         return out;
     }
 
+    /**
+     * Profiles, whoever's or only this player's, that orders or kept things belong to. {@code most} caps the list.
+     */
+    public List<UUID> profilesWithThings(Connection c, UUID player, int most) throws SQLException {
+        String who = " WHERE profile IS NOT NULL" + (player == null ? "" : " AND player = ?");
+        try (PreparedStatement ps = c.prepareStatement("SELECT profile FROM rb_orders" + who
+                + " UNION SELECT profile FROM rb_returns" + who + " LIMIT " + most)) {
+            if (player != null) {
+                ps.setString(1, player.toString());
+                ps.setString(2, player.toString());
+            }
+            List<UUID> out = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(UUID.fromString(rs.getString(1)));
+                }
+            }
+            return out;
+        }
+    }
+
+    public List<UUID> profilesWithThings(UUID player) throws SQLException {
+        try (Connection c = pool.getConnection()) {
+            return profilesWithThings(c, player, 100);
+        }
+    }
+
     /** One logged trade. */
     public record LoggedTrade(long ts, String itemId, TradeSide side, long quantity, double total) {
     }
 
-    /** A player's trades over every server, newest first, as far back as the trade log is kept. */
-    public List<LoggedTrade> history(UUID player, int limit, int offset) throws SQLException {
+    /**
+     * A player's trades over every server, newest first, as far back as the trade log is kept. With a profile only
+     * those made on it, and those from before trades were logged with one.
+     */
+    public List<LoggedTrade> history(UUID player, UUID profile, int limit, int offset) throws SQLException {
         List<LoggedTrade> out = new ArrayList<>();
         String sql = "SELECT ts, item_id, side, quantity, total FROM rb_transactions WHERE player = ?"
-                + " ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?";
+                + (profile == null ? "" : " AND (profile = ? OR profile IS NULL)") + " ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?";
         try (Connection c = pool.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
-            ps.setString(1, player.toString());
-            ps.setInt(2, limit);
-            ps.setInt(3, offset);
+            int at = 1;
+            ps.setString(at++, player.toString());
+            if (profile != null) {
+                ps.setString(at++, profile.toString());
+            }
+            ps.setInt(at++, limit);
+            ps.setInt(at, offset);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     out.add(new LoggedTrade(rs.getLong(1), rs.getString(2),

@@ -183,7 +183,7 @@ class BazaarServiceTest {
         assertEquals(100, storedMid(item.id()), 1e-9);
         assertEquals(0, loggedTrades());
         assertEquals(0, item.volume().sold24h());
-        verify(guard, never()).observe(any(), any(), anyString(), anyLong(), anyDouble());
+        verify(guard, never()).observe(any(), any(), any(), anyString(), anyLong(), anyDouble());
     }
 
     @Test
@@ -226,7 +226,7 @@ class BazaarServiceTest {
         assertEquals(item.mid(), storedMid(item.id()), 1e-9, "the cache shows the price the database holds");
         assertEquals(1, loggedTrades());
         verify(vault).deposit(player, quote);
-        verify(guard).observe(player, TradeSide.SELL, item.id(), 8, quote);
+        verify(guard).observe(player, null, TradeSide.SELL, item.id(), 8, quote);
     }
 
     @Test
@@ -308,7 +308,7 @@ class BazaarServiceTest {
         verify(inventory, never()).addItem(any(ItemStack[].class));
         assertEquals(6, heldCustom());
         assertEquals(1, loggedTrades(), "the sale stays on record for reconciliation");
-        verify(guard, never()).observe(any(), any(), anyString(), anyLong(), anyDouble());
+        verify(guard, never()).observe(any(), any(), any(), anyString(), anyLong(), anyDouble());
         // the player's busy slot is free again
         doReturn(true).when(vault).deposit(eq(player), anyDouble());
         assertTrue(await(service.sell(player, item.id(), 1)).ok());
@@ -393,7 +393,7 @@ class BazaarServiceTest {
         assertArrayEquals(before, storage.get(), "the inventory is not touched");
         assertEquals(1, loggedTrades());
         assertEquals(50, item.volume().sold24h());
-        verify(guard).observe(player, TradeSide.SELL, item.id(), 50, quote);
+        verify(guard).observe(player, null, TradeSide.SELL, item.id(), 50, quote);
     }
 
     @Test
@@ -751,7 +751,7 @@ class BazaarServiceTest {
     @Test
     void aFinishedTradeIsAnnouncedOnceAndAListenerCannotBreakIt() {
         List<String> heard = new ArrayList<>();
-        service.onTrade((who, side, id, amount, total) -> {
+        service.onTrade((who, profile, side, id, amount, total) -> {
             heard.add(side + " " + id + " " + amount);
             throw new IllegalStateException("listener");
         });
@@ -762,7 +762,7 @@ class BazaarServiceTest {
 
     @Test
     void aRefusedTradeIsNotAnnounced() {
-        service.onTrade((who, side, id, amount, total) -> fail("announced"));
+        service.onTrade((who, profile, side, id, amount, total) -> fail("announced"));
         when(vault.deposit(eq(player), anyDouble())).thenReturn(false);
         assertFalse(await(service.sell(player, item.id(), 14)).ok());
     }
@@ -1094,6 +1094,9 @@ class BazaarServiceTest {
         assertNoSaleRecorded();
     }
 
+    private boolean closedForStaff;
+    private UUID paidOutTo;
+
     // a profile the test can change, as RoyalSkyblock's switches and joins do
     private AtomicReference<UUID> onProfile(UUID first) {
         AtomicReference<UUID> active = new AtomicReference<>(first);
@@ -1106,6 +1109,16 @@ class BazaarServiceTest {
             @Override
             public UUID active(UUID player) {
                 return active.get();
+            }
+
+            @Override
+            public boolean closed(UUID player) {
+                return closedForStaff;
+            }
+
+            @Override
+            public Owner whereNow(UUID player, UUID profile) {
+                return new Owner(player, paidOutTo == null ? profile : paidOutTo);
             }
         });
         return active;
@@ -1121,6 +1134,7 @@ class BazaarServiceTest {
             if (stack != null) when(stack.serializeAsBytes()).thenReturn(new byte[]{7});
             if (stack != null) when(stack.clone()).thenReturn(stack);
         }
+        failNextTrade();
         CompletableFuture<TradeResult> sale = service.sell(player, item.id(), Long.MAX_VALUE);
         assertTrue(service.trading(player.getUniqueId()));
         active.set(UUID.randomUUID());
@@ -1143,7 +1157,7 @@ class BazaarServiceTest {
             await(db.submit("wait for the returns", () -> null));
         }
         verify(inventory, atLeastOnce()).addItem(kept);
-        assertEquals(List.of(), database.takeReturns(player.getUniqueId(), null, stack -> { }));
+        assertEquals(List.of(), database.takeReturns(player.getUniqueId(), first, stack -> { }));
     }
 
     @Test
@@ -1156,16 +1170,129 @@ class BazaarServiceTest {
             if (stack != null) when(stack.serializeAsBytes()).thenReturn(new byte[]{7});
             if (stack != null) when(stack.clone()).thenReturn(stack);
         }
+        failNextTrade();
         CompletableFuture<TradeResult> sale = service.sell(player, item.id(), Long.MAX_VALUE);
         // kicked: moved to another profile and paid out before the sale is refused
-        active.set(own);
-        service.moveReturns(player.getUniqueId(), coop, player, own);
+        paidOutTo = own;
         active.set(null);                       // nothing is delivered, so the row can be looked at
         assertFalse(await(sale).ok());
-        await(db.submit("wait for the keep and the move", () -> null));
-        List<BazaarDatabase.PendingReturn> kept = database.takeReturns(player.getUniqueId(), null, stack -> { });
-        assertFalse(kept.isEmpty());
-        assertTrue(kept.stream().allMatch(stack -> own.equals(stack.profile())));
+        await(db.submit("wait for the keep", () -> null));
+        assertFalse(database.takeReturns(player.getUniqueId(), own, stack -> { }).isEmpty());
+        assertTrue(database.takeReturns(player.getUniqueId(), coop, stack -> { }).isEmpty());
+    }
+
+    // the price moves on another server between the quote and the trade
+    private void failNextTrade() throws SQLException {
+        database.setMid(item.curve().stateId(), 500);
+    }
+
+    private double keptCoins(UUID profile) throws SQLException {
+        return database.takeReturns(player.getUniqueId(), profile, stack -> { }).stream()
+                .mapToDouble(BazaarDatabase.PendingReturn::coins).sum();
+    }
+
+    @Test
+    void aSaleIsPaidToTheProfileItBeganOnAndNoOther() throws SQLException {
+        UUID first = UUID.randomUUID();
+        AtomicReference<UUID> active = onProfile(first);
+        when(vault.deposit(any(), anyDouble())).thenReturn(true);
+        List<UUID> heard = new ArrayList<>();
+        service.onTrade((who, profile, side, id, amount, total) -> heard.add(profile));
+        CompletableFuture<TradeResult> sale = service.sell(player, item.id(), 5);
+        active.set(UUID.randomUUID());
+        TradeResult result = await(sale);
+        assertTrue(result.ok());
+        assertEquals(List.of(first), heard);
+        await(db.submit("wait for the keep", () -> null));
+        service.deliverReturns(player);
+        await(db.submit("wait for the other profile", () -> null));
+        verify(vault, never()).deposit(any(), anyDouble());
+
+        active.set(first);
+        service.deliverReturns(player);
+        await(db.submit("wait for the delivery", () -> null));
+        main.drain();
+        verify(vault).deposit(player, result.total());
+        assertEquals(0, keptCoins(first), "paid once");
+    }
+
+    @Test
+    void aSaleFromSacksIsPaidToTheProfileItBeganOnAndNoOther() throws SQLException {
+        UUID first = UUID.randomUUID();
+        AtomicReference<UUID> active = onProfile(first);
+        when(vault.deposit(any(), anyDouble())).thenReturn(true);
+        CompletableFuture<Boolean> taken = new CompletableFuture<>();
+        AtomicInteger back = new AtomicInteger();
+        CompletableFuture<TradeResult> sale = service.sellFrom(player, item.id(), 20, n -> taken, n -> back.addAndGet((int) n));
+        active.set(UUID.randomUUID());
+        taken.complete(true);
+        TradeResult result = await(sale);
+        assertTrue(result.ok());
+        await(db.submit("wait for the keep", () -> null));
+        verify(vault, never()).deposit(any(), anyDouble());
+        assertEquals(0, back.get());
+        assertEquals(result.total(), keptCoins(first), 1e-9);
+    }
+
+    @Test
+    void aRunFromStorageStopsWhenThePlayerIsMovedToAnotherProfile() {
+        AtomicReference<UUID> active = onProfile(UUID.randomUUID());
+        when(vault.deposit(any(), anyDouble())).thenReturn(true);
+        List<String> asked = new ArrayList<>();
+        java.util.LinkedHashMap<String, Long> amounts = new java.util.LinkedHashMap<>();
+        amounts.put(item.id(), 5L);
+        amounts.put("minecraft:other", 5L);
+        MarketItem other = new MarketItem("minecraft:other", "test", null, "Other", 100, 0.05, 1000, 0.01, 1, 1000, TradeMode.BOTH);
+        when(market.get("minecraft:other")).thenReturn(other);
+        CompletableFuture<BazaarService.SellAllResult> run = service.sellAllFrom(player, amounts, (id, n) -> {
+            asked.add(id);
+            active.set(UUID.randomUUID());
+            return CompletableFuture.completedFuture(true);
+        }, (id, n) -> { });
+        assertEquals(1, await(run).distinctItems());
+        assertEquals(List.of(item.id()), asked);
+    }
+
+    @Test
+    void aRefusedOrInterruptedPurchaseIsRefundedToTheProfileThatPaid() throws SQLException {
+        UUID first = UUID.randomUUID();
+        AtomicReference<UUID> active = onProfile(first);
+        readyToBuy(TradeMode.BOTH);
+        double price = service.buyQuote(item.id(), 3);
+        CompletableFuture<TradeResult> gone = service.buy(player, item.id(), 3);
+        active.set(UUID.randomUUID());
+        assertFalse(await(gone).ok(), "the profile that paid can't be given the items any more");
+        await(db.submit("wait for the keep", () -> null));
+        verify(inventory, never()).addItem(any(ItemStack[].class));
+        verify(vault, never()).deposit(any(), anyDouble());
+        assertEquals(price, keptCoins(first), 1e-6);
+
+        active.set(first);
+        failNextTrade();
+        CompletableFuture<TradeResult> refused = service.buy(player, item.id(), 3);
+        active.set(null);
+        assertFalse(await(refused).ok());
+        await(db.submit("wait for the keep", () -> null));
+        verify(vault, never()).deposit(any(), anyDouble());
+        assertTrue(keptCoins(first) > 0);
+    }
+
+    @Test
+    void nothingStartsWhileTheProfileIsNotKnown() {
+        AtomicReference<UUID> active = onProfile(null);
+        TradeResult waits = await(service.sell(player, item.id(), 5));
+        assertFalse(waits.ok());
+        assertEquals("Your profile is still loading. Try again in a moment.", waits.message());
+        closedForStaff = true;
+        assertEquals("The bazaar is closed right now. Please tell the server staff.",
+                await(service.buy(player, item.id(), 5)).message());
+        assertEquals(waits.status(), await(service.sellAll(player, List.of(item))).refusal().status());
+        assertFalse(await(service.sellFrom(player, item.id(), 5, n -> fail("taken"), n -> { })).ok());
+        assertFalse(service.trading(player.getUniqueId()));
+        assertEquals(14, heldCustom());
+        assertNull(await(service.ownHistory(player, 5)));
+        active.set(UUID.randomUUID());
+        assertTrue(await(service.ownHistory(player, 5)).isEmpty());
     }
 
     @Test
@@ -1193,7 +1320,7 @@ class BazaarServiceTest {
             await(db.submit("wait for the keep", () -> null));
         }
         verify(inventory, never()).addItem(any(ItemStack[].class));
-        assertEquals(first, database.takeReturns(player.getUniqueId(), null, stack -> { }).getFirst().profile());
+        assertEquals(1, database.takeReturns(player.getUniqueId(), first, stack -> { }).size());
     }
 
     @Test
@@ -1314,5 +1441,77 @@ class BazaarServiceTest {
         assertEquals(10, await(service.sellAll(player, java.util.Map.of(item.id(), 10L))).units());
         assertEquals(4, heldCustom());
         assertEquals(4, await(service.sellAll(player, java.util.Map.of(item.id(), 10L))).units(), "fewer held than listed");
+    }
+
+    @Test
+    void keptCoinsTheEconomyRefusesStayKept() throws SQLException {
+        UUID first = UUID.randomUUID();
+        onProfile(first);
+        when(vault.deposit(any(), anyDouble())).thenReturn(false);
+        database.addReturns(player.getUniqueId(), List.of(BazaarDatabase.PendingReturn.ofCoins(item.id(), 25, first)));
+        service.deliverReturns(player);
+        for (int i = 0; i < 4; i++) {
+            await(db.submit("wait", () -> null));
+        }
+        verify(vault).deposit(player, 25);      // asked once, not over and over
+        assertEquals(25, keptCoins(first), 1e-9);
+    }
+
+    @Test
+    void coinsTheDatabaseCouldNotKeepAreStoredLater() throws Exception {
+        UUID first = UUID.randomUUID();
+        AtomicReference<UUID> active = onProfile(first);
+        when(vault.deposit(any(), anyDouble())).thenReturn(true);
+        service.keepRetryMillis(0);
+        CompletableFuture<TradeResult> sale = service.sell(player, item.id(), 5);
+        active.set(UUID.randomUUID());
+        sql("ALTER TABLE rb_returns RENAME TO gone");
+        TradeResult result = await(sale);
+        assertTrue(result.ok());
+        await(db.submit("wait for the keep", () -> null));
+        service.tick();
+        await(db.submit("wait for the second attempt", () -> null));
+        sql("ALTER TABLE gone RENAME TO rb_returns");
+        service.close();                        // the last chance
+        await(db.submit("wait for the third attempt", () -> null));
+        assertEquals(result.total(), keptCoins(first), 1e-9);
+        service.tick();
+        await(db.submit("wait for nothing", () -> null));
+        assertEquals(0, keptCoins(first), "stored once");
+    }
+
+    private void sql(String statement) throws Exception {
+        db.submit("test", () -> {
+            try (var c = database.dataSource().getConnection(); var st = c.createStatement()) {
+                return st.executeUpdate(statement);
+            }
+        }).get();
+    }
+
+    @Test
+    void aBuyOfAPlayerWhoDiedMeanwhileIsUndone() {
+        readyToBuy(TradeMode.BOTH);
+        when(vault.deposit(any(), anyDouble())).thenReturn(true);
+        CompletableFuture<TradeResult> trade = service.buy(player, item.id(), 10);
+        when(player.isDead()).thenReturn(true);
+        assertFalse(await(trade).ok());
+        verify(inventory, never()).addItem(any(ItemStack[].class));
+        verify(vault).deposit(eq(player), anyDouble());
+    }
+
+    @Test
+    void returnsWaitUntilADeadPlayerIsBack() throws SQLException {
+        database.addReturns(player.getUniqueId(), List.of(new BazaarDatabase.PendingReturn(item.id(), new byte[]{1}, null)));
+        when(player.isDead()).thenReturn(true);
+        service.deliverReturns(player);
+        await(db.submit("wait", () -> null));
+        when(player.isDead()).thenReturn(false);
+        ItemStack kept = stack(3, customMetadata);
+        try (var stacks = mockStatic(ItemStack.class)) {
+            stacks.when(() -> ItemStack.deserializeBytes(any())).thenReturn(kept);
+            service.deliverReturns(player);
+            await(db.submit("wait for the returns", () -> null));
+        }
+        verify(inventory).addItem(kept);
     }
 }

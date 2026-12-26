@@ -423,7 +423,7 @@ public final class OrderStore {
                 }
             }
         }
-        long line = BazaarDatabase.log(tx, order.player(), order.itemId(), order.side(), qty, mid, coins, now);
+        long line = BazaarDatabase.log(tx, order.player(), order.profile(), order.itemId(), order.side(), qty, mid, coins, now);
         try (PreparedStatement ps = tx.connection().prepareStatement(
                 "UPDATE rb_orders SET log_id = ?, log_ts = ? WHERE id = ?")) {
             ps.setLong(1, line);
@@ -494,6 +494,41 @@ public final class OrderStore {
         }
     }
 
+    /** Notes on every coin hand-over begun on another server that the player has been here since. */
+    public void seenOn(String server, UUID player) throws SQLException {
+        String open = " WHERE player = ? AND server <> ? AND coins > 0 AND elsewhere = 0";
+        try (Connection c = db.dataSource().getConnection();
+             PreparedStatement ps = c.prepareStatement("SELECT 1 FROM rb_order_moves" + open + " LIMIT 1")) {
+            ps.setString(1, player.toString());
+            ps.setString(2, server);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return;
+                }
+            }
+        }
+        db.inTransaction(tx -> {
+            try (PreparedStatement ps = tx.connection().prepareStatement("UPDATE rb_order_moves SET elsewhere = 1" + open)) {
+                ps.setString(1, player.toString());
+                ps.setString(2, server);
+                return ps.executeUpdate();
+            }
+        });
+    }
+
+    /** Whether another server is in the middle of a hand-over with the player. */
+    public boolean movingElsewhere(String server, UUID player, long since) throws SQLException {
+        try (Connection c = db.dataSource().getConnection(); PreparedStatement ps = c.prepareStatement(
+                "SELECT 1 FROM rb_order_moves WHERE player = ? AND server <> ? AND held = 0 AND ts > ? LIMIT 1")) {
+            ps.setString(1, player.toString());
+            ps.setString(2, server);
+            ps.setLong(3, since);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        }
+    }
+
     public OrderMove move(String id) throws SQLException {
         try (Connection c = db.dataSource().getConnection(); PreparedStatement ps = c.prepareStatement(MOVE + " WHERE o.id = ?")) {
             ps.setString(1, id);
@@ -527,37 +562,38 @@ public final class OrderStore {
 
     // ---- profiles
 
+    /** A hand-over that was still open when its order changed owner. */
+    public record OpenMove(String id, String run) {
+    }
+
     /**
-     * Gives one player's orders on a profile to another player or profile. Hand-overs still open are left to
-     * staff, as the note that tells how they ended went with the old inventory; their ids are returned.
+     * Gives one player's orders on a profile, or on none, to another player or profile. Hand-overs still open are
+     * left to staff, as the note that tells how they ended went with the old inventory; those are returned.
      */
-    public List<String> transfer(UUID from, UUID fromProfile, UUID to, UUID toProfile) throws SQLException {
-        return db.inTransaction(tx -> {
-            for (long id : ids(tx, "player = ? AND profile = ?", from.toString(), fromProfile.toString())) {
-                give(tx, id, to, toProfile);
-            }
-            List<String> open = new ArrayList<>();
-            try (PreparedStatement ps = tx.connection().prepareStatement("SELECT id FROM rb_order_moves WHERE"
-                    + " player = ? AND profile = ?" + tx.dialect().forUpdate())) {
-                ps.setString(1, from.toString());
-                ps.setString(2, fromProfile.toString());
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        open.add(rs.getString(1));
-                    }
+    static List<OpenMove> transfer(Tx tx, UUID from, UUID fromProfile, UUID to, UUID toProfile) throws SQLException {
+        for (long id : ids(tx, from, fromProfile)) {
+            give(tx, id, to, toProfile);
+        }
+        List<OpenMove> open = new ArrayList<>();
+        try (PreparedStatement ps = tx.connection().prepareStatement("SELECT id, run FROM rb_order_moves WHERE"
+                + " player = ? AND " + sameProfile(fromProfile) + tx.dialect().forUpdate())) {
+            bindOwner(ps, 1, from, fromProfile);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    open.add(new OpenMove(rs.getString(1), rs.getString(2)));
                 }
             }
-            for (String move : open) {
-                try (PreparedStatement ps = tx.connection().prepareStatement(
-                        "UPDATE rb_order_moves SET player = ?, profile = ?, held = 1 WHERE id = ?")) {
-                    ps.setString(1, to.toString());
-                    ps.setString(2, toProfile.toString());
-                    ps.setString(3, move);
-                    ps.executeUpdate();
-                }
+        }
+        for (OpenMove move : open) {
+            try (PreparedStatement ps = tx.connection().prepareStatement(
+                    "UPDATE rb_order_moves SET player = ?, profile = ?, held = 1 WHERE id = ?")) {
+                ps.setString(1, to.toString());
+                setProfile(ps, 2, toProfile);
+                ps.setString(3, move.id());
+                ps.executeUpdate();
             }
-            return open;
-        });
+        }
+        return open;
     }
 
     /** Gives one order to a player's profile. False when it doesn't exist or a hand-over of it is still open. */
@@ -583,24 +619,18 @@ public final class OrderStore {
     }
 
     /** Deletes one player's orders on a profile with everything in them. */
-    public int deleteMember(UUID profile, UUID player) throws SQLException {
-        return db.inTransaction(tx -> {
-            List<Long> ids = ids(tx, "player = ? AND profile = ?", player.toString(), profile.toString());
-            for (long id : ids) {
-                delete(tx, id);
-            }
-            return ids.size();
-        });
+    static void deleteAll(Tx tx, UUID player, UUID profile) throws SQLException {
+        for (long id : ids(tx, player, profile)) {
+            delete(tx, id);
+        }
     }
 
     // locks the rows by their key, in order
-    private static List<Long> ids(Tx tx, String where, String... values) throws SQLException {
+    private static List<Long> ids(Tx tx, UUID player, UUID profile) throws SQLException {
         List<Long> found = new ArrayList<>();
-        try (PreparedStatement ps = tx.connection().prepareStatement("SELECT id FROM rb_orders WHERE " + where
-                + " ORDER BY id")) {
-            for (int i = 0; i < values.length; i++) {
-                ps.setString(i + 1, values[i]);
-            }
+        try (PreparedStatement ps = tx.connection().prepareStatement("SELECT id FROM rb_orders WHERE player = ? AND "
+                + sameProfile(profile) + " ORDER BY id")) {
+            bindOwner(ps, 1, player, profile);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     found.add(rs.getLong(1));
@@ -616,7 +646,7 @@ public final class OrderStore {
             + " o.coins, o.purse, o.ts, o.held, b.item_id, b.side,"
             // a trade of their own right after it, which changed their purse too; what an order traded doesn't
             + " EXISTS (SELECT 1 FROM rb_transactions t WHERE t.player = o.player AND t.ts >= o.ts"
-            + " AND t.ts < o.ts + 60000 AND t.id NOT IN (SELECT log_id FROM rb_orders WHERE player = o.player))"
+            + " AND t.ts < o.ts + 60000 AND t.id NOT IN (SELECT log_id FROM rb_orders WHERE player = o.player)), o.elsewhere"
             + " FROM rb_order_moves o JOIN rb_orders b ON b.id = o.order_id";
 
     private static List<OrderMove> moves(PreparedStatement ps) throws SQLException {
@@ -626,7 +656,7 @@ public final class OrderStore {
                 out.add(new OrderMove(rs.getString(1), rs.getLong(2), UUID.fromString(rs.getString(3)),
                         uuid(rs.getString(4)), rs.getString(5), rs.getString(6), rs.getInt(7) != 0, rs.getInt(8),
                         rs.getDouble(9), rs.getDouble(10), rs.getLong(11), rs.getInt(12) != 0, rs.getString(13),
-                        side(rs.getInt(14)), rs.getInt(15) != 0));
+                        side(rs.getInt(14)), rs.getInt(15) != 0, rs.getInt(16) != 0));
             }
         }
         return out;
@@ -649,7 +679,7 @@ public final class OrderStore {
             try (ResultSet rs = ps.executeQuery()) {
                 return !rs.next() ? null : new OrderMove(id, rs.getLong(1), UUID.fromString(rs.getString(2)),
                         uuid(rs.getString(3)), rs.getString(4), rs.getString(5), rs.getInt(6) != 0, rs.getInt(7),
-                        rs.getDouble(8), rs.getDouble(9), rs.getLong(10), rs.getInt(11) != 0, null, null, false);
+                        rs.getDouble(8), rs.getDouble(9), rs.getLong(10), rs.getInt(11) != 0, null, null, false, false);
             }
         }
     }
@@ -725,18 +755,18 @@ public final class OrderStore {
         }
     }
 
-    private static String sameProfile(UUID profile) {
+    static String sameProfile(UUID profile) {
         return profile == null ? "profile IS NULL" : "profile = ?";
     }
 
-    private static void bindOwner(PreparedStatement ps, int at, UUID player, UUID profile) throws SQLException {
+    static void bindOwner(PreparedStatement ps, int at, UUID player, UUID profile) throws SQLException {
         ps.setString(at, player.toString());
         if (profile != null) {
             ps.setString(at + 1, profile.toString());
         }
     }
 
-    private static void setProfile(PreparedStatement ps, int at, UUID profile) throws SQLException {
+    static void setProfile(PreparedStatement ps, int at, UUID profile) throws SQLException {
         if (profile == null) {
             ps.setNull(at, Types.CHAR);
         } else {

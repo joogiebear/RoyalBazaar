@@ -25,6 +25,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.util.StringUtil;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -41,16 +42,18 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
     private final BazaarService service;
     private final OrderService orders;
     private final BazaarMarketService admin;
+    private final ProfileCommands profileCommands;
     private Predicate<Player> mayOpen = player -> true;
 
     public BazaarCommand(RoyalBazaarPlugin plugin, GuiManager gui, MarketManager market, BazaarService service,
-                         OrderService orders, BazaarMarketService admin) {
+                         OrderService orders, BazaarMarketService admin, ProfileCommands profileCommands) {
         this.plugin = plugin;
         this.gui = gui;
         this.market = market;
         this.service = service;
         this.orders = orders;
         this.admin = admin;
+        this.profileCommands = profileCommands;
     }
 
     /** Asked before the bazaar opens; whoever refuses tells the player why. */
@@ -287,9 +290,13 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
             }
             return;
         }
+        if (args.length >= 2 && profileCommands.run(sender, Arrays.copyOfRange(args, 1, args.length))) {
+            return;
+        }
         if (args.length < 3) {
             plugin.messages().send(sender, "admin-usage",
-                    "&cUsage: /bazaar admin <set|freeze|unfreeze|reset|flow|history|orders|order-settle|order-give> <item|player> [mid|page]");
+                    "&cUsage: /bazaar admin <set|freeze|unfreeze|reset|flow|history|orders|order-settle|order-give|old-data"
+                            + "|skyblock-removed|hand-back> <item|player> [mid|page|profile]");
             return;
         }
         String item = args[2];
@@ -313,7 +320,8 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
             case "freeze" -> admin.setFrozen(sender, item, true);
             case "unfreeze" -> admin.setFrozen(sender, item, false);
             default -> plugin.messages().send(sender, "admin-usage",
-                    "&cUsage: /bazaar admin <set|freeze|unfreeze|reset|flow|history|orders|order-settle|order-give> <item|player> [mid|page]");
+                    "&cUsage: /bazaar admin <set|freeze|unfreeze|reset|flow|history|orders|order-settle|order-give|old-data"
+                            + "|skyblock-removed|hand-back> <item|player> [mid|page|profile]");
         }
     }
 
@@ -450,7 +458,13 @@ public final class BazaarCommand implements CommandExecutor, TabCompleter {
                         out.add(verb);
                     }
                 }
-            } else if (args.length == 3 && (args[1].equalsIgnoreCase("history") || args[1].equalsIgnoreCase("orders"))
+                ProfileCommands.NAMES.stream().filter(name -> name.startsWith(args[1].toLowerCase())).forEach(out::add);
+            } else if (args[1].equalsIgnoreCase("skyblock-removed")) {
+                if (args.length == 3) {
+                    out.add("confirm");
+                }
+            } else if (args.length == 3 && (args[1].equalsIgnoreCase("history") || args[1].equalsIgnoreCase("orders")
+                            || args[1].equalsIgnoreCase("old-data") || args[1].equalsIgnoreCase("hand-back"))
                     || args.length == 4 && args[1].equalsIgnoreCase("order-give")) {
                 return null;    // player names
             } else if (args.length == 4 && args[1].equalsIgnoreCase("order-settle")) {

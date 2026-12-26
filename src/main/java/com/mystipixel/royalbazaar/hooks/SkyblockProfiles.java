@@ -1,10 +1,20 @@
 package com.mystipixel.royalbazaar.hooks;
 
+import com.mystipixel.royalbazaar.data.BazaarDatabase;
+import com.mystipixel.royalbazaar.data.ProfileThings;
 import com.mystipixel.royalbazaar.message.MessageManager;
 import com.mystipixel.royalbazaar.service.BazaarService;
 import com.mystipixel.royalbazaar.service.OrderService;
 import com.mystipixel.royalbazaar.service.Profiles;
 import com.mystipixel.royalbazaar.service.SavedNotes;
+import com.mystipixel.royalcommon.hooks.RoyalSkyblockHook;
+import com.mystipixel.royalcommon.profile.ProfileAnswer;
+import com.mystipixel.royalcommon.profile.ProfileKey;
+import com.mystipixel.royalcommon.profile.ProfileListener;
+import com.mystipixel.royalcommon.profile.ProfileScope;
+import com.mystipixel.royalcommon.profile.Skyblock;
+import com.mystipixel.royalcommon.profile.SkyblockProfile;
+import com.mystipixel.royalcommon.storage.DbExecutor;
 import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Event;
@@ -15,162 +25,213 @@ import org.bukkit.event.server.PluginEnableEvent;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
 
-import java.lang.reflect.Method;
+import java.io.IOException;
+import java.sql.SQLException;
+import java.util.Collection;
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.logging.Level;
-import java.util.logging.Logger;
 
 /**
- * RoyalSkyblock's profiles, each with an inventory of its own. Reached by reflection and by event class name, so
- * RoyalBazaar runs without it. A RoyalSkyblock too old to tell the active profile counts as none.
- *
- * <ul>
- *   <li>{@code ProfilePreSwitchEvent}: a trade still going through holds up a switch the player asked for.</li>
- *   <li>{@code ProfileSwitchEvent}, also sent on join once the profile has loaded: kept items are handed back.</li>
- *   <li>{@code CoopPayoutEvent} and {@code CoopForfeitClaimEvent}: items kept for a former coop member go where
- *       the rest of their things go, and so do their orders.</li>
- *   <li>{@code ProfileDeleteEvent} and {@code CoopForfeitExpireEvent}: orders of a profile that is gone go too.</li>
- * </ul>
+ * Whose orders, items and coins are whose: the profile a player is on where RoyalSkyblock runs, the player
+ * everywhere else. {@link ProfileScope} decides which, and moves what belongs to a profile when coop members leave
+ * or RoyalSkyblock comes or goes. While it can't tell, nothing is traded.
  *
  * <p>Also where {@link SavedNotes} are kept: with the profile, or in the player's own file on a server without
  * RoyalSkyblock.
  */
 public final class SkyblockProfiles implements Profiles, SavedNotes, Listener {
 
-    private static final String API = "com.mystipixel.royalskyblock.api.";
+    private static final String SWITCHED = "com.mystipixel.royalskyblock.api.ProfileSwitchEvent";
     private static final String NOTE = "royalbazaar:orders";
     private static final NamespacedKey NOTE_KEY = Objects.requireNonNull(NamespacedKey.fromString(NOTE));
 
     private final Plugin plugin;
     private final BazaarService service;
     private final MessageManager messages;
-    private final Logger logger;
-    // set only when both the lookup and the switch event work, since items kept for a profile wait for that event
-    private Plugin skyblock;
-    private Method activeProfileId;
-    private boolean tooOld;
-    // null on a RoyalSkyblock from before profile notes
-    private Method readNote;
-    private Method writeNote;
     private OrderService orders;
+    private Consumer<Player> closeScreens = player -> { };
+    private ProfileScope scope;
 
     public SkyblockProfiles(Plugin plugin, BazaarService service, MessageManager messages) {
         this.plugin = plugin;
         this.service = service;
         this.messages = messages;
-        this.logger = plugin.getLogger();
     }
 
-    /** Told about changes of profile. Set once in onEnable. */
-    public void orders(OrderService service) {
-        this.orders = service;
+    /** What closes the menus and prompts of a player who changes profile. Set once in onEnable. */
+    public void closeScreens(Consumer<Player> action) {
+        this.closeScreens = action;
     }
 
-    /** Follows RoyalSkyblock if it is enabled now. */
-    public void registerIfEnabled(Plugin found) {
+    /**
+     * Finds out whether this server has profiles, and starts listening. If this throws, nothing may be traded: call it
+     * before anybody can.
+     */
+    public void start(OrderService orderService, BazaarDatabase database, DbExecutor db, String serverId)
+            throws SQLException, IOException {
+        start(orderService, database, db, serverId, ProfileScope.builder(plugin), new RoyalSkyblockHook(plugin));
+        Plugin found = plugin.getServer().getPluginManager().getPlugin(SkyblockGate.SKYBLOCK);
         if (found != null && found.isEnabled()) {
-            register(found);
+            hookSwitch(found);
         }
+    }
+
+    void start(OrderService orderService, BazaarDatabase database, DbExecutor db, String serverId,
+               ProfileScope.Builder builder, Skyblock skyblock) throws SQLException, IOException {
+        this.orders = orderService;
+        this.scope = builder.skyblock(new Watched(skyblock, orderService))
+                .rows(new ProfileThings(database, orderService.run(), serverId, plugin.getLogger()), database.transactions(), db,
+                        "rb", serverId)
+                .listener(new FromScope()).build();
+        scope.start();
+    }
+
+    /** For onDisable, before the database thread stops. */
+    public void stop() {
+        if (scope != null) {
+            scope.stop();
+        }
+    }
+
+    /** For staff commands. */
+    public ProfileScope scope() {
+        return scope;
     }
 
     @EventHandler
     public void onEnable(PluginEnableEvent event) {
         if (SkyblockGate.SKYBLOCK.equals(event.getPlugin().getName())) {
-            register(event.getPlugin());
+            hookSwitch(event.getPlugin());
         }
     }
 
-    private void register(Plugin found) {
-        ClassLoader loader = found.getClass().getClassLoader();
-        skyblock = null;
-        tooOld = true;
-        readNote = null;
-        writeNote = null;
-        try {
-            activeProfileId = Class.forName(API + "RoyalSkyblockApi", true, loader)
-                    .getMethod("activeProfileId", UUID.class);
-        } catch (ReflectiveOperationException | LinkageError older) {
-            logger.info("This RoyalSkyblock can't tell which profile a player is on; update it so items from a"
-                    + " refused sale always go back to the profile they came from.");
-            return;
-        }
-        if (!hook(loader, "ProfileSwitchEvent", EventPriority.MONITOR, this::switched)) {
-            return;
-        }
-        // the note and the purse are read before other plugins pay a player who just arrived
-        hook(loader, "ProfileSwitchEvent", EventPriority.LOWEST, this::loaded);
-        hook(loader, "ProfileDeleteEvent", EventPriority.MONITOR, this::deleted);
-        hook(loader, "CoopForfeitExpireEvent", EventPriority.MONITOR, this::expired);
-        hook(loader, "ProfilePreSwitchEvent", EventPriority.HIGH, this::preSwitch);
-        hook(loader, "CoopPayoutEvent", EventPriority.MONITOR, this::payout);
-        hook(loader, "CoopForfeitClaimEvent", EventPriority.MONITOR, this::claim);
-        try {
-            Class<?> api = activeProfileId.getDeclaringClass();
-            writeNote = api.getMethod("setProfileNote", UUID.class, String.class, String.class);
-            readNote = api.getMethod("profileNote", UUID.class, String.class);
-        } catch (ReflectiveOperationException | LinkageError older) {
-            readNote = null;
-        }
-        skyblock = found;
-        tooOld = false;
-    }
-
-    private boolean hook(ClassLoader loader, String name, EventPriority priority, Consumer<Event> handler) {
+    // On its own, before the helper hears of it: the note and the purse are read before other plugins pay a player
+    // who just arrived.
+    private void hookSwitch(Plugin skyblock) {
         Class<? extends Event> type;
         try {
-            type = Class.forName(API + name, false, loader).asSubclass(Event.class);
-        } catch (ClassNotFoundException | ClassCastException | LinkageError absent) {
-            return false;
+            type = Class.forName(SWITCHED, false, skyblock.getClass().getClassLoader()).asSubclass(Event.class);
+        } catch (ClassNotFoundException | ClassCastException | LinkageError tooOld) {
+            return;     // the helper says so
         }
-        plugin.getServer().getPluginManager().registerEvent(type, this, priority, (listener, event) -> {
+        plugin.getServer().getPluginManager().registerEvent(type, this, EventPriority.LOWEST, (listener, event) -> {
             if (!type.isInstance(event)) {
                 return;
             }
             try {
-                handler.accept(event);
-            } catch (RuntimeException e) {
-                logger.log(Level.WARNING, "RoyalSkyblock's " + name + " could not be handled", e);
+                if (type.getMethod("getPlayer").invoke(event) instanceof Player player) {
+                    entered(player);
+                }
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                plugin.getLogger().log(Level.WARNING, "A change of profile could not be handled", e);
             }
         }, plugin, true);
-        return true;
     }
+
+    /** The player holds another inventory: that of a profile that just loaded. */
+    void entered(Player player) {
+        closeScreens.accept(player);
+        orders.loaded(player);
+    }
+
+    private final class FromScope implements ProfileListener {
+
+        @Override
+        public void loaded(ProfileKey key, boolean join) {
+            Player player = plugin.getServer().getPlayer(key.player());
+            if (player != null) {
+                service.deliverReturns(player);
+            }
+        }
+
+        // the trade's items and money belong to the profile being left
+        @Override
+        public void beforeSwitch(Skyblock.BeforeSwitch event) {
+            if (!event.forced() && (service.trading(event.player()) || orders.holds(event.player()))) {
+                event.deny(messages.get("trade.reasons.busy", "Your last trade is still going through."));
+            }
+        }
+
+        @Override
+        public void oldDataWaits(UUID id) {
+            Player player = plugin.getServer().getPlayer(id);
+            if (player != null) {
+                messages.send(player, "profiles.old-data-waits", "&eYou still have bazaar orders or items from before"
+                        + " profiles. You get them once you have a profile of your own that isn't Ironman.");
+            }
+        }
+
+        @Override
+        public void oldDataMoved(ProfileKey to) {
+            Player player = plugin.getServer().getPlayer(to.player());
+            if (player != null && !to.equals(scope.now(to.player()).key())) {
+                messages.send(player, "profiles.old-data-moved", "&eYour bazaar orders and items from before profiles are"
+                        + " on your oldest profile.");
+            }
+        }
+    }
+
+    // ---- which profile
 
     @Override
     public boolean used() {
-        // also while it is not enabled: an inventory handed out then may not be the player's profile's
-        return !tooOld && plugin.getServer().getPluginManager().getPlugin(SkyblockGate.SKYBLOCK) != null;
+        return !scope.isPerPlayer();
     }
 
     @Override
     public UUID active(UUID player) {
-        if (skyblock == null || !skyblock.isEnabled()) {
-            return null;
-        }
-        try {
-            return (UUID) activeProfileId.invoke(null, player);
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            logger.log(Level.WARNING, "Could not ask RoyalSkyblock for the profile of " + player, e);
-            return null;
-        }
-    }
-
-    private boolean installed() {
-        return plugin.getServer().getPluginManager().getPlugin(SkyblockGate.SKYBLOCK) != null;
+        ProfileAnswer answer = scope.now(player);
+        return answer.mode() == ProfileAnswer.Mode.PER_PROFILE ? UUID.fromString(answer.key().scope()) : null;
     }
 
     @Override
+    public UUID holding(UUID player) {
+        ProfileAnswer answer = scope.now(player);
+        return answer.ready() || answer.reason().passing() ? scope.skyblock().activeProfile(player) : null;
+    }
+
+    @Override
+    public boolean closed(UUID player) {
+        ProfileAnswer answer = scope.now(player);
+        return !answer.ready() && !answer.reason().passing();
+    }
+
+    @Override
+    public boolean notReady(UUID player) {
+        return !scope.now(player).ready();
+    }
+
+    @Override
+    public Owner whereNow(UUID player, UUID profile) {
+        if (profile == null) {
+            return new Owner(player, null);
+        }
+        ProfileKey now = scope.whereNow(ProfileKey.of(player, profile));
+        return new Owner(now.player(), UUID.fromString(now.scope()));
+    }
+
+    @Override
+    public boolean ironman(UUID player) {
+        return scope.isIronman(player);
+    }
+
+    // ---- notes
+
+    @Override
     public boolean supported() {
-        return readNote != null || !installed();
+        return scope.skyblock().state() != Skyblock.State.TOO_OLD;
     }
 
     // with RoyalSkyblock the inventory doesn't come from the player's own file, so neither may the note
     @Override
     public String read(UUID player) {
-        if (installed()) {
-            return readNote != null && active(player) != null && call(readNote, player, NOTE) instanceof String note
-                    ? note : null;
+        if (used()) {
+            return holding(player) == null ? null : scope.skyblock().note(player, NOTE);
         }
         Player online = plugin.getServer().getPlayer(player);
         return online == null ? null
@@ -179,8 +240,8 @@ public final class SkyblockProfiles implements Profiles, SavedNotes, Listener {
 
     @Override
     public boolean write(UUID player, String note) {
-        if (installed()) {
-            return readNote != null && active(player) != null && Boolean.TRUE.equals(call(writeNote, player, NOTE, note));
+        if (used()) {
+            return holding(player) != null && scope.skyblock().setNote(player, NOTE, note);
         }
         Player online = plugin.getServer().getPlayer(player);
         if (online == null) {
@@ -194,94 +255,127 @@ public final class SkyblockProfiles implements Profiles, SavedNotes, Listener {
         return true;
     }
 
-    private Object call(Method method, Object... args) {
-        try {
-            return method.invoke(null, args);
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            logger.log(Level.WARNING, "RoyalSkyblock could not answer " + method.getName(), e);
-            return null;
+    /** RoyalSkyblock, with the orders told first when a coop member's things are about to be moved. */
+    private record Watched(Skyblock skyblock, OrderService orders) implements Skyblock {
+
+        @Override
+        public State state() {
+            return skyblock.state();
+        }
+
+        @Override
+        public UUID activeProfile(UUID player) {
+            return skyblock.activeProfile(player);
+        }
+
+        @Override
+        public String gamemode(UUID player) {
+            return skyblock.gamemode(player);
+        }
+
+        @Override
+        public boolean featureBlocked(UUID player, String feature) {
+            return skyblock.featureBlocked(player, feature);
+        }
+
+        @Override
+        public CompletableFuture<List<SkyblockProfile>> profilesOf(UUID player) {
+            return skyblock.profilesOf(player);
+        }
+
+        @Override
+        public boolean setNote(UUID player, String key, String value) {
+            return skyblock.setNote(player, key, value);
+        }
+
+        @Override
+        public String note(UUID player, String key) {
+            return skyblock.note(player, key);
+        }
+
+        @Override
+        public Collection<UUID> online() {
+            return skyblock.online();
+        }
+
+        @Override
+        public void listen(Events events) {
+            skyblock.listen(new WatchedEvents(events, orders));
+        }
+
+        @Override
+        public void stopListening() {
+            skyblock.stopListening();
         }
     }
 
-    void loaded(Event event) {
-        Player player = get(event, "getPlayer", Player.class);
-        if (player != null && orders != null) {
-            orders.loaded(player);
-        }
-    }
+    private record WatchedEvents(Skyblock.Events events, OrderService orders) implements Skyblock.Events {
 
-    // Only the owner's: a member who left keeps theirs until RoyalSkyblock pays them out or drops the claim. The
-    // event names just the members of the last moment, not those who left before.
-    void deleted(Event event) {
-        UUID profile = get(event, "getProfileId", UUID.class);
-        UUID owner = get(event, "getOwner", UUID.class);
-        if (profile != null && owner != null && orders != null) {
-            orders.deleted(profile, owner);
+        @Override
+        public void started() {
+            events.started();
         }
-    }
 
-    void expired(Event event) {
-        UUID profile = get(event, "getProfileId", UUID.class);
-        UUID former = get(event, "getFormerMember", UUID.class);
-        if (profile != null && former != null && orders != null) {
-            orders.deleted(profile, former);
+        @Override
+        public void serverStarted() {
+            events.serverStarted();
         }
-    }
 
-    void switched(Event event) {
-        Player player = get(event, "getPlayer", Player.class);
-        if (player != null) {
-            service.deliverReturns(player);
+        @Override
+        public void stopped() {
+            events.stopped();
         }
-    }
 
-    // the trade's items and money belong to the profile being left
-    void preSwitch(Event event) {
-        Player player = get(event, "getPlayer", Player.class);
-        if (player == null || Boolean.TRUE.equals(get(event, "isForced", Boolean.class))
-                || !service.trading(player.getUniqueId()) && (orders == null || !orders.holds(player.getUniqueId()))) {
-            return;
+        @Override
+        public void beforeSwitch(Skyblock.BeforeSwitch event) {
+            events.beforeSwitch(event);
         }
-        try {
-            event.getClass().getMethod("setCancelled", boolean.class).invoke(event, true);
-            event.getClass().getMethod("setDenyMessage", String.class).invoke(event,
-                    messages.get("trade.reasons.busy", "Your last trade is still going through."));
-        } catch (ReflectiveOperationException e) {
-            logger.log(Level.WARNING, "Could not hold up a profile switch during a bazaar trade", e);
-        }
-    }
 
-    void payout(Event event) {
-        Player player = get(event, "getPlayer", Player.class);
-        UUID from = get(event, "getFromProfile", UUID.class);
-        UUID to = get(event, "getToProfile", UUID.class);
-        if (player != null && from != null && to != null) {
-            service.moveReturns(player.getUniqueId(), from, player, to);
-            if (orders != null) {
-                orders.moved(player.getUniqueId(), from, player.getUniqueId(), to);
-            }
+        @Override
+        public void switched(UUID player, UUID from, UUID to) {
+            events.switched(player, from, to);
         }
-    }
 
-    void claim(Event event) {
-        Player player = get(event, "getPlayer", Player.class);
-        UUID profile = get(event, "getProfileId", UUID.class);
-        UUID former = get(event, "getFormerMember", UUID.class);
-        if (player != null && profile != null && former != null) {
-            service.moveReturns(former, profile, player, profile);
-            if (orders != null) {
-                orders.moved(former, profile, player.getUniqueId(), profile);
-            }
+        @Override
+        public void created(UUID profile, UUID owner, String gamemode) {
+            events.created(profile, owner, gamemode);
         }
-    }
 
-    private <T> T get(Event event, String getter, Class<T> type) {
-        try {
-            Object value = event.getClass().getMethod(getter).invoke(event);
-            return type.isInstance(value) ? type.cast(value) : null;
-        } catch (ReflectiveOperationException e) {
-            logger.log(Level.WARNING, "Could not read " + getter + " of " + event.getEventName(), e);
-            return null;
+        @Override
+        public void deleted(UUID profile, UUID owner, Set<UUID> formerMembers) {
+            events.deleted(profile, owner, formerMembers);
+        }
+
+        @Override
+        public void memberJoined(UUID profile, UUID member) {
+            events.memberJoined(profile, member);
+        }
+
+        @Override
+        public void memberRemoved(UUID profile, UUID member, boolean forfeits) {
+            events.memberRemoved(profile, member, forfeits);
+        }
+
+        @Override
+        public void payout(UUID player, UUID from, UUID to) {
+            orders.changingHands(player, from);
+            events.payout(player, from, to);
+        }
+
+        @Override
+        public void forfeitClaimed(UUID profile, UUID formerMember, UUID claimer) {
+            orders.changingHands(formerMember, profile);
+            events.forfeitClaimed(profile, formerMember, claimer);
+        }
+
+        @Override
+        public void forfeitExpired(UUID profile, UUID formerMember) {
+            events.forfeitExpired(profile, formerMember);
+        }
+
+        @Override
+        public void quit(UUID player) {
+            events.quit(player);
         }
     }
 }
